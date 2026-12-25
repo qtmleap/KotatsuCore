@@ -4,8 +4,22 @@ public actor MockSyncPlayService: SyncPlayService {
     private var _currentGroup: SyncPlayGroup?
     /// Thrown once by the next `sendReady`, then cleared.
     public private(set) var nextReadyError: (any Error)?
+    /// Runs before each `send` control. What it throws is what the control fails with.
+    private var controlHandler: (@Sendable (Control) async throws -> Void)?
+    /// The group's position, tracked like the server does: consumers seek to the
+    /// position of an event, so a stale one would rewind them.
+    private var anchorSeconds: TimeInterval = 0
+    private var playingSince: ContinuousClock.Instant?
+    /// A new queue starts playing with the first Ready.
+    private var startsOnReady = false
     private let eventContinuation: AsyncStream<SyncPlayEvent>.Continuation
     public nonisolated let events: AsyncStream<SyncPlayEvent>
+
+    public enum Control: Sendable, Equatable {
+        case play
+        case pause
+        case seek(toSeconds: TimeInterval)
+    }
 
     public init() {
         let stream = AsyncStream.makeStream(of: SyncPlayEvent.self)
@@ -17,6 +31,12 @@ public actor MockSyncPlayService: SyncPlayService {
 
     public func setNextReadyError(_ error: (any Error)?) {
         nextReadyError = error
+    }
+
+    /// Script the outcome of `sendPlay`, `sendPause` and `sendSeek`; nil lets them
+    /// all succeed. The `request` variants go through it too and ignore the error.
+    public func setControlHandler(_ handler: (@Sendable (Control) async throws -> Void)?) {
+        controlHandler = handler
     }
 
     public func availableGroups() async throws -> [SyncPlayGroup] {
@@ -50,19 +70,55 @@ public actor MockSyncPlayService: SyncPlayService {
     }
 
     public func requestPlay(positionSeconds: TimeInterval) async {
-        eventContinuation.yield(.play(positionSeconds: positionSeconds))
+        try? await play(at: positionSeconds)
     }
 
     public func requestPause(positionSeconds: TimeInterval) async {
-        eventContinuation.yield(.pause(positionSeconds: positionSeconds))
+        try? await pause(at: positionSeconds)
     }
 
     public func requestSeek(positionSeconds: TimeInterval) async {
+        try? await sendSeek(toSeconds: positionSeconds)
+    }
+
+    public func sendPlay() async throws { try await play(at: nil) }
+
+    public func sendPause() async throws { try await pause(at: nil) }
+
+    public func sendSeek(toSeconds positionSeconds: TimeInterval) async throws {
+        try await controlHandler?(.seek(toSeconds: positionSeconds))
+        moveGroup(to: positionSeconds, isPlaying: playingSince != nil)
         eventContinuation.yield(.seek(positionSeconds: positionSeconds))
+    }
+
+    private func play(at position: TimeInterval?) async throws {
+        try await controlHandler?(.play)
+        let position = position ?? groupPosition
+        moveGroup(to: position, isPlaying: true)
+        eventContinuation.yield(.play(positionSeconds: position))
+    }
+
+    private func pause(at position: TimeInterval?) async throws {
+        try await controlHandler?(.pause)
+        let position = position ?? groupPosition
+        moveGroup(to: position, isPlaying: false)
+        eventContinuation.yield(.pause(positionSeconds: position))
+    }
+
+    private var groupPosition: TimeInterval {
+        guard let playingSince else { return anchorSeconds }
+        return anchorSeconds + (ContinuousClock.now - playingSince) / .seconds(1)
+    }
+
+    private func moveGroup(to position: TimeInterval, isPlaying: Bool) {
+        anchorSeconds = position
+        playingSince = isPlaying ? .now : nil
     }
 
     public func setNewQueue(itemIds: [String], startPositionSeconds: TimeInterval) async throws {
         guard let itemId = itemIds.first else { return }
+        moveGroup(to: startPositionSeconds, isPlaying: false)
+        startsOnReady = true
         eventContinuation.yield(
             .queueUpdated(
                 itemId: itemId,
@@ -76,9 +132,13 @@ public actor MockSyncPlayService: SyncPlayService {
         positionSeconds: TimeInterval, isPlaying: Bool, playlistItemId: String?
     ) async throws {
         // The mock doesn't model the server-side ready gate, only its failure.
-        guard let error = nextReadyError else { return }
-        nextReadyError = nil
-        throw error
+        if let error = nextReadyError {
+            nextReadyError = nil
+            throw error
+        }
+        guard startsOnReady else { return }
+        startsOnReady = false
+        moveGroup(to: positionSeconds, isPlaying: true)
     }
 
     public func notifyBuffering(

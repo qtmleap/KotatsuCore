@@ -269,9 +269,9 @@ final class SyncPlayWireTests: XCTestCase {
         }
     }
 
-    /// Documents CURRENT intentional behaviour: `StateUpdate` and
-    /// `LibraryAccessDenied` have no `SyncPlayEvent` yet, so they emit nothing
-    /// and keep membership. Revisit when an event API is added for them.
+    /// Documents CURRENT intentional behaviour: `StateUpdate` has no
+    /// `SyncPlayEvent` yet, and `LibraryAccessDenied` only ever answers a join,
+    /// so in a confirmed group they emit nothing and keep membership.
     func testStateUpdateAndLibraryAccessDeniedAreCurrentlyIgnored() async throws {
         let f = try await makeFixture()
         defer { f.cleanup() }

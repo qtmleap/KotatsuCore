@@ -1,18 +1,44 @@
 import Foundation
 
+/// Why the server refused to let us into a group.
+public enum SyncPlayRejectionReason: String, Sendable, Equatable {
+    /// We may not see everything in the group's queue.
+    case accessDenied
+    case groupDoesNotExist
+}
+
+public enum SyncPlayError: Error, Sendable, Equatable {
+    /// `groupId` is the id the join asked for.
+    case joinRejected(groupId: String, reason: SyncPlayRejectionReason)
+}
+
 public protocol SyncPlayService: Sendable {
     var currentGroup: SyncPlayGroup? { get async }
     var events: AsyncStream<SyncPlayEvent> { get }
 
     func availableGroups() async throws -> [SyncPlayGroup]
     func createGroup(name: String) async throws -> SyncPlayGroup
+    /// Throws `SyncPlayError.joinRejected` when the server refuses the join before
+    /// this returns. One that arrives later is reported by
+    /// `SyncPlayEvent.joinRejected` instead; each refusal is reported only once.
     func joinGroup(id: String) async throws
     func leaveGroup() async throws
 
     // Local user actions — propagated to all group members via the server.
+    // Fire-and-forget: use the `send` variants to learn about a failure.
     func requestPlay(positionSeconds: TimeInterval) async
     func requestPause(positionSeconds: TimeInterval) async
     func requestSeek(positionSeconds: TimeInterval) async
+
+    /// The same actions, returning only once the server accepted them. They throw
+    /// `CancellationError` when cancelled and the request's error when it was not
+    /// delivered. The group resumes and pauses at its own position.
+    ///
+    /// The defaults forward to the `request` variants, which cannot report a
+    /// failure; play and pause then pass 0, as no position is known here.
+    func sendPlay() async throws
+    func sendPause() async throws
+    func sendSeek(toSeconds positionSeconds: TimeInterval) async throws
 
     /// Replace the group's playlist with a single item and start playback
     /// there. All members receive a `PlayQueue` update on WebSocket. Only
@@ -62,6 +88,12 @@ public protocol SyncPlayService: Sendable {
 }
 
 extension SyncPlayService {
+    public func sendPlay() async throws { await requestPlay(positionSeconds: 0) }
+    public func sendPause() async throws { await requestPause(positionSeconds: 0) }
+    public func sendSeek(toSeconds positionSeconds: TimeInterval) async throws {
+        await requestSeek(positionSeconds: positionSeconds)
+    }
+
     public func notifyReady(
         positionSeconds: TimeInterval, isPlaying: Bool, playlistItemId: String?
     ) async {

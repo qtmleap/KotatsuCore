@@ -25,6 +25,12 @@ public protocol PlaybackService: Sendable {
     /// preference, since the two-argument fallback has to drop `failed`.
     /// Implementing neither recurses forever.
     func reportStopped(session: PlaybackSession, positionSeconds: TimeInterval, failed: Bool) async
+    /// `reportStopped` that returns only once the server accepted the report.
+    /// Throws `CancellationError` when cancelled and the request's error when it
+    /// was not delivered; `JellyfinAPIError.isTransient` tells whether to retry.
+    /// The default forwards to `reportStopped`, which cannot report a failure.
+    func reportStoppedThrowing(
+        session: PlaybackSession, positionSeconds: TimeInterval, failed: Bool) async throws
 }
 
 extension PlaybackService {
@@ -46,6 +52,12 @@ extension PlaybackService {
         session: PlaybackSession, positionSeconds: TimeInterval, failed: Bool
     ) async {
         await reportStopped(session: session, positionSeconds: positionSeconds)
+    }
+
+    public func reportStoppedThrowing(
+        session: PlaybackSession, positionSeconds: TimeInterval, failed: Bool
+    ) async throws {
+        await reportStopped(session: session, positionSeconds: positionSeconds, failed: failed)
     }
 }
 

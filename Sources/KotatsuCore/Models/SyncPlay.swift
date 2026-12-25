@@ -48,6 +48,12 @@ public enum SyncPlayEvent: Sendable, Hashable {
     case queueUpdated(
         itemId: String, playlistItemId: String, startPositionSeconds: TimeInterval, isPlaying: Bool)
     case disconnected
+    /// The server refused a join after `joinGroup` had already returned. If a group
+    /// is still published for it, that was never ours: `.groupChanged` follows with
+    /// the confirmed membership it had replaced, or `.disconnected` without one.
+    /// Otherwise the current membership is unaffected and nothing follows. A
+    /// refusal during `joinGroup` is thrown by it and not repeated here.
+    case joinRejected(groupId: String, reason: SyncPlayRejectionReason)
     /// Typed command with group/slot/time metadata. The real SDK emits this
     /// instead of the legacy `play`/`pause`/`seek`/`stop` cases.
     case command(SyncPlayCommand)

@@ -111,17 +111,21 @@ extension JellyfinSyncPlayService {
             }
             let group = dto.toDomain()
             groupJoinedCount += 1
+            noteJoinAccepted(id: group.id)
             noteJoinedDuringCreation(group, serverName: dto.groupName)
             _currentGroup = group
             eventContinuation.yield(.groupChanged(group))
         case "GroupLeft", "NotInGroup", "GroupDoesNotExist":
-            if type == "GroupDoesNotExist" {
-                noteJoinRefused(scope: outerGroupId)
-                if dropRefusedProvisionalGroup(scope: outerGroupId) { return }
+            // Scoped to the current group; foreign ones are ignored, except that
+            // a confirmed membership which ended can no longer be restored.
+            let scope = outerGroupId ?? (type == "GroupLeft" ? update["Data"] as? String : nil)
+            forgetConfirmedGroupBehindProvisional(scope: scope)
+            if type == "GroupDoesNotExist",
+                handleJoinRefused(scope: outerGroupId, reason: .groupDoesNotExist)
+            {
+                return
             }
             // Membership-ending (GroupLeft) or rejection (stale state).
-            // Scoped to the current group; foreign ones are ignored.
-            let scope = outerGroupId ?? (type == "GroupLeft" ? update["Data"] as? String : nil)
             if type == "NotInGroup", let scope, !scope.isEmpty,
                 Self.isZeroGuid(scope)
             {
@@ -168,8 +172,7 @@ extension JellyfinSyncPlayService {
         case "LibraryAccessDenied":
             // Only ever answers a join, so it does not end a confirmed membership.
             logger.warning("SyncPlay library access denied")
-            noteJoinRefused(scope: outerGroupId)
-            dropRefusedProvisionalGroup(scope: outerGroupId)
+            handleJoinRefused(scope: outerGroupId, reason: .accessDenied)
         default:
             logger.debug("Unsupported GroupUpdate type ignored")
         }

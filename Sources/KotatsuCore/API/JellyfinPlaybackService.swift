@@ -277,6 +277,17 @@ public struct JellyfinPlaybackService: PlaybackService {
     public func reportStopped(
         session: PlaybackSession, positionSeconds: TimeInterval, failed: Bool
     ) async {
+        do {
+            try await reportStoppedThrowing(
+                session: session, positionSeconds: positionSeconds, failed: failed)
+        } catch {
+            logger.warning("reportStopped failed: \(String(describing: error), privacy: .public)")
+        }
+    }
+
+    public func reportStoppedThrowing(
+        session: PlaybackSession, positionSeconds: TimeInterval, failed: Bool
+    ) async throws {
         let body = PlaybackStopInfoDTO(
             itemId: session.itemId,
             mediaSourceId: session.mediaSourceId,
@@ -284,10 +295,6 @@ public struct JellyfinPlaybackService: PlaybackService {
             positionTicks: Int64(positionSeconds * 10_000_000),
             failed: failed
         )
-        do {
-            _ = try await http.send(ReportPlaybackStopRequest(payload: body))
-        } catch {
-            logger.warning("reportStopped failed: \(String(describing: error), privacy: .public)")
-        }
+        _ = try await http.send(ReportPlaybackStopRequest(payload: body))
     }
 }

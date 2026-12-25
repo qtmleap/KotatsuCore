@@ -26,7 +26,15 @@ public actor JellyfinSyncPlayService: SyncPlayService {
     }
     /// The epoch of the join behind `_currentGroup` while the server has not
     /// confirmed it. See `joinGroup`.
-    var provisionalEpoch: UInt64?
+    var provisionalEpoch: UInt64? {
+        didSet {
+            if provisionalEpoch == nil { confirmedGroupBehindProvisional = nil }
+        }
+    }
+    /// The confirmed membership that a provisional group was published over. It
+    /// is still ours if that join was refused, as the server checks a join before
+    /// it leaves the previous group. Never set without `provisionalEpoch`.
+    var confirmedGroupBehindProvisional: SyncPlayGroup?
     /// True once a group REST action was dispatched while a group was cached
     /// and the current socket was allocated. Only then may a zero-GUID
     /// `NotInGroup` be read as rejecting the cached group. Known limit: an
@@ -60,9 +68,9 @@ public actor JellyfinSyncPlayService: SyncPlayService {
     /// Counts `GroupJoined` frames, so that a join can tell whether the server
     /// moved us elsewhere while it was awaiting a response.
     var groupJoinedCount: UInt64 = 0
-    /// Counts frames that refuse a join, which the server answers with 204 too,
-    /// by normalized group id; "" if the frame names none. See `joinRefusedCount(for:)`.
-    var joinRefusedCounts: [String: UInt64] = [:]
+    /// Joins the server has not answered over the socket yet, by epoch. A newer
+    /// change that takes effect drops them. See `joinGroup`.
+    var unresolvedJoins: [UInt64: SyncPlayUnresolvedJoin] = [:]
 
     let urlSession: URLSession
     let reconnectDelays: [Duration]
@@ -70,6 +78,8 @@ public actor JellyfinSyncPlayService: SyncPlayService {
     let sendKeepAlive: KeepAliveSender
     /// How long a creation answered with 204 waits for its `GroupJoined`.
     let groupJoinedGrace: Duration
+    /// How long a join that returned unconfirmed can still take a refusal.
+    let joinResolutionTimeout: Duration
 
     let eventContinuation: AsyncStream<SyncPlayEvent>.Continuation
     public nonisolated let events: AsyncStream<SyncPlayEvent>
@@ -95,7 +105,8 @@ public actor JellyfinSyncPlayService: SyncPlayService {
         reconnectDelays: [Duration],
         keepAliveInterval: Duration,
         sendKeepAlive: @escaping KeepAliveSender,
-        groupJoinedGrace: Duration = .seconds(3)
+        groupJoinedGrace: Duration = .seconds(3),
+        joinResolutionTimeout: Duration = .seconds(30)
     ) {
         self.http = http
         self.urlSession = urlSession
@@ -103,6 +114,7 @@ public actor JellyfinSyncPlayService: SyncPlayService {
         self.keepAliveInterval = keepAliveInterval
         self.sendKeepAlive = sendKeepAlive
         self.groupJoinedGrace = groupJoinedGrace
+        self.joinResolutionTimeout = joinResolutionTimeout
         let (events, continuation) = AsyncStream<SyncPlayEvent>.makeStream()
         self.events = events
         self.eventContinuation = continuation
@@ -155,6 +167,7 @@ public actor JellyfinSyncPlayService: SyncPlayService {
     func commitMembershipChange(_ epoch: UInt64) -> Bool {
         guard !isShutDown, epoch > membershipEpoch else { return false }
         membershipEpoch = epoch
+        unresolvedJoins = unresolvedJoins.filter { $0.key >= epoch }
         if let creation = pendingCreation, creation.epoch < epoch {
             pendingCreation = nil
             creation.graceTask?.cancel()
@@ -178,22 +191,34 @@ public actor JellyfinSyncPlayService: SyncPlayService {
     // MARK: - Playback commands
 
     public func requestPlay(positionSeconds: TimeInterval) async {
+        try? await sendPlay()
+    }
+
+    public func requestPause(positionSeconds: TimeInterval) async {
+        try? await sendPause()
+    }
+
+    public func requestSeek(positionSeconds: TimeInterval) async {
+        try? await sendSeek(toSeconds: positionSeconds)
+    }
+
+    public func sendPlay() async throws {
         // The spec's Unpause endpoint takes no body — server uses the
         // group's own tracked position for the resumption anchor. We used
         // to send an extra Seek here to force our local position onto the
         // group; that behaviour is now covered by the server pushing back
         // a Seek command inside its Unpause broadcast when catch-up is
         // needed, so double-writing was just adding races.
-        await sendGroupAction("requestPlay", SyncPlayUnpauseRequest())
+        try await deliverGroupAction("sendPlay", SyncPlayUnpauseRequest())
     }
 
-    public func requestPause(positionSeconds: TimeInterval) async {
-        await sendGroupAction("requestPause", SyncPlayPauseRequest())
+    public func sendPause() async throws {
+        try await deliverGroupAction("sendPause", SyncPlayPauseRequest())
     }
 
-    public func requestSeek(positionSeconds: TimeInterval) async {
-        await sendGroupAction(
-            "requestSeek", SyncPlaySeekRequest(positionTicks: Int64(positionSeconds * 10_000_000)))
+    public func sendSeek(toSeconds positionSeconds: TimeInterval) async throws {
+        try await deliverGroupAction(
+            "sendSeek", SyncPlaySeekRequest(positionTicks: Int64(positionSeconds * 10_000_000)))
     }
 
     // MARK: - Queue + client state

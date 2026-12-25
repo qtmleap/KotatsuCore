@@ -48,7 +48,10 @@ extension JellyfinSyncPlayService {
 
         let response = try await http.send(SyncPlayNewGroupRequest(groupName: name))
         // No effect if this creation's `GroupJoined` came first and committed it.
-        commitMembershipChange(epoch)
+        if commitMembershipChange(epoch) {
+            // The server left it for the new group.
+            confirmedGroupBehindProvisional = nil
+        }
         let group: SyncPlayGroup
         if let created = response {
             group = created.toDomain()

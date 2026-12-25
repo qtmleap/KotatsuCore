@@ -9,6 +9,10 @@ final class SyncPlayJoinResilienceTests: XCTestCase {
     private static let failure = Response(status: 500, body: Data())
     private static let lateFailure = Response(status: 500, body: Data(), delay: 0.5)
     private static let zeroId = "00000000-0000-0000-0000-000000000000"
+    private static let refusals: [(String, String, SyncPlayRejectionReason)] = [
+        ("GroupDoesNotExist", zeroId, .groupDoesNotExist),
+        ("LibraryAccessDenied", "g1", .accessDenied),
+    ]
     private static let placeholder = SyncPlayGroupInfoDTO(
         groupId: "g1", groupName: nil, state: nil, participants: nil, lastUpdatedAt: nil
     ).toDomain()
@@ -80,32 +84,34 @@ final class SyncPlayJoinResilienceTests: XCTestCase {
     /// Jellyfin answers 204 for a missing group and says so over the socket,
     /// with an all-zero id. The frame may come before or after the list fails.
     func testRefusalFrameNeverLeavesAProvisionalGroup() async throws {
-        for (type, id) in [("GroupDoesNotExist", Self.zeroId), ("LibraryAccessDenied", "g1")] {
+        for (type, id, reason) in Self.refusals {
             let after = try await makeFixture(lists: [Self.failure])
             try await after.service.joinGroup(id: "g1")
             await receive(after, type, id, "")
-            await assertOutcome(after, nil, [.groupChanged(Self.placeholder), .disconnected])
+            await assertOutcome(
+                after, nil,
+                [
+                    .groupChanged(Self.placeholder), .joinRejected(groupId: "g1", reason: reason),
+                    .disconnected,
+                ])
 
             let before = try await makeFixture(lists: [Self.lateFailure])
             let joining = try await joinUntilListing(before)
             await receive(before, type, id, "")
-            try await joining.value
-            let current = await before.service.currentGroup
-            XCTAssertNil(current, type)
+            await assertRejected(joining, reason)
+            // Thrown, so not reported by event as well.
+            await assertOutcome(before, nil, reason == .accessDenied ? [] : [.disconnected])
         }
     }
 
     /// The list is public, so it may name a group that has just refused us.
     func testRefusalDuringADelayedSuccessfulListIsNotOverwritten() async throws {
-        let refusals: [(String, String, [SyncPlayEvent])] = [
-            ("GroupDoesNotExist", Self.zeroId, [.disconnected]), ("LibraryAccessDenied", "g1", []),
-        ]
-        for (type, id, events) in refusals {
+        for (type, id, reason) in Self.refusals {
             let f = try await makeFixture(lists: [Self.list("g1", delay: 0.5)])
             let joining = try await joinUntilListing(f)
             await receive(f, type, id, "")
-            try await joining.value
-            await assertOutcome(f, nil, events)
+            await assertRejected(joining, reason)
+            await assertOutcome(f, nil, reason == .accessDenied ? [] : [.disconnected])
         }
     }
 
@@ -116,7 +122,7 @@ final class SyncPlayJoinResilienceTests: XCTestCase {
             f, "GroupJoined", "g0", SyncPlayWireFrames.groupInfo(id: "g0", name: "Movie Night"))
         let joining = try await joinUntilListing(f)
         await receive(f, "LibraryAccessDenied", "g1", "")
-        try await joining.value
+        await assertRejected(joining, .accessDenied)
         let previous = SyncPlayGroup(id: "g0", name: "Movie Night")
         await assertOutcome(f, previous, [.groupChanged(previous)])
     }
@@ -142,7 +148,11 @@ final class SyncPlayJoinResilienceTests: XCTestCase {
 
         await receive(f, "LibraryAccessDenied", "g1", "")
         await assertOutcome(
-            f, nil, [.groupChanged(Self.placeholder), .groupChanged(Self.full), .disconnected])
+            f, nil,
+            [
+                .groupChanged(Self.placeholder), .groupChanged(Self.full),
+                .joinRejected(groupId: "g1", reason: .accessDenied), .disconnected,
+            ])
     }
 
     /// Only members receive these, so they confirm a join whose `GroupJoined`
@@ -168,13 +178,18 @@ final class SyncPlayJoinResilienceTests: XCTestCase {
     /// The list is public, so naming the group does not confirm the join: the
     /// refusal may arrive after it.
     func testALateRefusalAfterASuccessfulListEndsTheMembership() async throws {
-        for (type, id) in [("GroupDoesNotExist", Self.zeroId), ("LibraryAccessDenied", "g1")] {
+        for (type, id, reason) in Self.refusals {
             let f = try await makeFixture(lists: [Self.list("g1")])
             try await f.service.joinGroup(id: "g1")
             let joined = await f.service.currentGroup
             XCTAssertEqual(joined, Self.full, type)
             await receive(f, type, id, "")
-            await assertOutcome(f, nil, [.groupChanged(Self.full), .disconnected])
+            await assertOutcome(
+                f, nil,
+                [
+                    .groupChanged(Self.full), .joinRejected(groupId: "g1", reason: reason),
+                    .disconnected,
+                ])
         }
     }
 
@@ -331,6 +346,18 @@ final class SyncPlayJoinResilienceTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(10))
         }
         throw SyncPlayWireServer.WireError.timeout("list request \(count)")
+    }
+
+    private func assertRejected(
+        _ joining: Task<Void, any Error>, _ reason: SyncPlayRejectionReason, line: UInt = #line
+    ) async {
+        do {
+            try await joining.value
+            XCTFail("a refused join must not look like success", line: line)
+        } catch {
+            XCTAssertEqual(
+                error as? SyncPlayError, .joinRejected(groupId: "g1", reason: reason), line: line)
+        }
     }
 
     /// The final membership and every event; shutting down ends the stream.
