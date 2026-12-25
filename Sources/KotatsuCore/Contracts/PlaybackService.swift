@@ -13,6 +13,14 @@ public protocol PlaybackService: Sendable {
     func reportStarted(session: PlaybackSession) async
     func reportProgress(session: PlaybackSession, positionSeconds: TimeInterval, isPaused: Bool) async
     func reportStopped(session: PlaybackSession, positionSeconds: TimeInterval) async
+    /// `failed` marks a session that ended without usable playback, so the
+    /// server does not treat `positionSeconds` as watched progress.
+    ///
+    /// Each `reportStopped` variant defaults to the other so existing
+    /// conformers keep compiling. Implement at least one — this one by
+    /// preference, since the two-argument fallback has to drop `failed`.
+    /// Implementing neither recurses forever.
+    func reportStopped(session: PlaybackSession, positionSeconds: TimeInterval, failed: Bool) async
 }
 
 public extension PlaybackService {
@@ -20,5 +28,13 @@ public extension PlaybackService {
     /// (matches the pre-resume signature).
     func requestPlayback(itemId: String, audioTrackId: Int?, subtitleTrackId: Int?) async throws -> PlaybackSession {
         try await requestPlayback(itemId: itemId, audioTrackId: audioTrackId, subtitleTrackId: subtitleTrackId, startPositionSeconds: 0)
+    }
+
+    func reportStopped(session: PlaybackSession, positionSeconds: TimeInterval) async {
+        await reportStopped(session: session, positionSeconds: positionSeconds, failed: false)
+    }
+
+    func reportStopped(session: PlaybackSession, positionSeconds: TimeInterval, failed: Bool) async {
+        await reportStopped(session: session, positionSeconds: positionSeconds)
     }
 }

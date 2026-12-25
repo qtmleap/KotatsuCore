@@ -29,5 +29,5 @@ public struct MockPlaybackService: PlaybackService {
 
     public func reportStarted(session: PlaybackSession) async {}
     public func reportProgress(session: PlaybackSession, positionSeconds: TimeInterval, isPaused: Bool) async {}
-    public func reportStopped(session: PlaybackSession, positionSeconds: TimeInterval) async {}
+    public func reportStopped(session: PlaybackSession, positionSeconds: TimeInterval, failed: Bool) async {}
 }

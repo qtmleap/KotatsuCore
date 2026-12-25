@@ -151,6 +151,55 @@ final class JellyfinPlaybackServiceTests: XCTestCase {
     XCTAssertEqual(decoded, session(false))
   }
 
+  // MARK: - Stopped report
+
+  /// Goes through `any PlaybackService`, as the app does, so this also fails if
+  /// `failed:` is ever demoted to a statically dispatched extension method.
+  func testReportStoppedSendsTheFailedFlag() async throws {
+    let scripted = try ScriptedHTTPServer { _ in
+      ScriptedHTTPServer.Response(status: 204, body: Data())
+    }
+    let port = try await scripted.start()
+    defer { scripted.stop() }
+    let service: any PlaybackService = makeService(
+      baseURL: try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)")))
+
+    await service.reportStopped(session: stoppedSession, positionSeconds: 1, failed: true)
+    await service.reportStopped(session: stoppedSession, positionSeconds: 2, failed: false)
+    await service.reportStopped(session: stoppedSession, positionSeconds: 3)
+
+    let requests = scripted.requests
+    XCTAssertEqual(
+      requests.map { "\($0.method) \($0.path)" },
+      Array(repeating: "POST /Sessions/Playing/Stopped", count: 3))
+    let bodies = try requests.map {
+      try XCTUnwrap(JSONSerialization.jsonObject(with: $0.body) as? [String: Any])
+    }
+    XCTAssertEqual(bodies.map { $0["Failed"] as? Bool }, [true, false, false])
+    XCTAssertEqual(
+      bodies.map { $0["PositionTicks"] as? Int }, [10_000_000, 20_000_000, 30_000_000])
+    for body in bodies {
+      XCTAssertEqual(body["ItemId"] as? String, "item")
+      XCTAssertEqual(body["MediaSourceId"] as? String, "src")
+      XCTAssertEqual(body["PlaySessionId"] as? String, "play-1")
+    }
+  }
+
+  /// Conformers written before `failed:` existed must still receive the report.
+  func testFailedReportReachesConformerWithOnlyTheTwoArgumentMethod() async {
+    let legacy = LegacyPlaybackService()
+    let service: any PlaybackService = legacy
+    await service.reportStopped(session: stoppedSession, positionSeconds: 7, failed: true)
+    let positions = await legacy.stoppedPositions
+    XCTAssertEqual(positions, [7])
+  }
+
+  private var stoppedSession: PlaybackSession {
+    PlaybackSession(
+      id: "play-1", itemId: "item", mediaSourceId: "src", streamURL: server.url,
+      isTranscoded: false, playSessionId: "play-1")
+  }
+
   // MARK: - Transcode URL
 
   /// `URLComponents.percentEncodedQuery` traps on illegal characters, so a raw
@@ -199,5 +248,22 @@ final class JellyfinPlaybackServiceTests: XCTestCase {
 
   private func sources(_ json: String) throws -> [MediaSourceDTO] {
     try JellyfinJSON.decoder.decode([MediaSourceDTO].self, from: Data(json.utf8))
+  }
+}
+
+/// Implements only the original two-argument `reportStopped`.
+private actor LegacyPlaybackService: PlaybackService {
+  private(set) var stoppedPositions: [TimeInterval] = []
+
+  func requestPlayback(
+    itemId: String, audioTrackId: Int?, subtitleTrackId: Int?, startPositionSeconds: TimeInterval
+  ) async throws -> PlaybackSession {
+    throw JellyfinAPIError.invalidURL
+  }
+  func reportStarted(session: PlaybackSession) async {}
+  func reportProgress(session: PlaybackSession, positionSeconds: TimeInterval, isPaused: Bool) async
+  {}
+  func reportStopped(session: PlaybackSession, positionSeconds: TimeInterval) async {
+    stoppedPositions.append(positionSeconds)
   }
 }

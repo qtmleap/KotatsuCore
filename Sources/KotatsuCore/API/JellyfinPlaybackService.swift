@@ -231,13 +231,13 @@ public struct JellyfinPlaybackService: PlaybackService {
         }
     }
 
-    public func reportStopped(session: PlaybackSession, positionSeconds: TimeInterval) async {
+    public func reportStopped(session: PlaybackSession, positionSeconds: TimeInterval, failed: Bool) async {
         let body = PlaybackStopInfoDTO(
             itemId: session.itemId,
             mediaSourceId: session.mediaSourceId,
             playSessionId: session.playSessionId,
             positionTicks: Int64(positionSeconds * 10_000_000),
-            failed: false
+            failed: failed
         )
         do {
             _ = try await http.send(ReportPlaybackStopRequest(payload: body))

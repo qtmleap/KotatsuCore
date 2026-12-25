@@ -152,6 +152,9 @@ extension DeviceProfileBuilder {
         //
         // fMP4 also carries FLAC and ALAC, which MPEG-TS cannot, so a remux
         // of those stays a remux instead of falling back to a full transcode.
+        //
+        // `EnableSubtitlesInManifest` lists every text subtitle in the master
+        // playlist, so AVPlayer can offer them even when none was preselected.
         profiles.append([
             "Type": "Video",
             "Container": "mp4",
@@ -165,6 +168,7 @@ extension DeviceProfileBuilder {
             "CopyTimestamps": false,
             "MinSegments": 2,
             "BreakOnNonKeyFrames": true,
+            "EnableSubtitlesInManifest": true,
             "MaxAudioChannels": "6"
         ])
 
@@ -186,6 +190,7 @@ extension DeviceProfileBuilder {
             "CopyTimestamps": false,
             "MinSegments": 2,
             "BreakOnNonKeyFrames": true,
+            "EnableSubtitlesInManifest": true,
             "MaxAudioChannels": "6"
         ])
 
@@ -203,19 +208,8 @@ extension DeviceProfileBuilder {
 
     // MARK: - SubtitleProfiles
 
+    /// Wire form of `subtitleSupport`, which holds the policy and its rationale.
     func subtitleProfiles() -> [[String: Any]] {
-        // AVPlayer handles WebVTT natively via HLS sidecar tracks; text-based
-        // subs (srt, ass, ssa) get converted to VTT by the server. Image-based
-        // subs (PGS, DVBSUB, DVDSUB) require burn-in.
-        return [
-            ["Format": "vtt", "Method": "External"],
-            ["Format": "vtt", "Method": "Hls"],
-            ["Format": "srt", "Method": "External"],
-            ["Format": "ass", "Method": "Encode"],
-            ["Format": "ssa", "Method": "Encode"],
-            ["Format": "pgssub", "Method": "Encode"],
-            ["Format": "dvbsub", "Method": "Encode"],
-            ["Format": "dvdsub", "Method": "Encode"],
-        ]
+        subtitleSupport.map { ["Format": $0.format, "Method": $0.method.rawValue] }
     }
 }

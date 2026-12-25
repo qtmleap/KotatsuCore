@@ -102,13 +102,18 @@ public struct DeviceProfileBuilder: Sendable {
         return containers.contains { directPlayContainers.contains(String($0)) }
     }
 
-    /// Subtitle formats declared in the DeviceProfile paired with the method
-    /// AVPlayer needs (external sidecar / HLS in-band / server-side burn-in).
+    /// Subtitle formats declared in the DeviceProfile, in preference order,
+    /// paired with how the server should deliver them.
+    ///
+    /// `External` is deliberately absent: it makes the server hand back a
+    /// `DeliveryUrl` the client must load itself, which no player here does, so
+    /// the subtitle would silently never appear. With `Hls` the server converts
+    /// text subtitles to WebVTT renditions in the manifest. Anything it cannot
+    /// deliver that way, image-based formats included, is burned in.
     public var subtitleSupport: [SubtitleProfileDescriptor] {
         [
-            .init(format: "vtt", method: .external),
             .init(format: "vtt", method: .hls),
-            .init(format: "srt", method: .external),
+            .init(format: "srt", method: .hls),
             .init(format: "ass", method: .encode),
             .init(format: "ssa", method: .encode),
             .init(format: "pgssub", method: .encode),
