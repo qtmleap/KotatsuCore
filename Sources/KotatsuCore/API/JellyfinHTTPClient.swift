@@ -36,10 +36,8 @@ public final class JellyfinHTTPClient: @unchecked Sendable {
         // spinner instead of an error the UI can offer to retry.
         config.timeoutIntervalForResource = 60
         config.waitsForConnectivity = false
-        // Sized so a full home refresh (shelves + a couple of series detail
-        // fetches) fits comfortably. Serves as a safety net for the ~120s
-        // Cloudflare read timeout: subsequent same-URL fetches can fall
-        // back to the last-good response instead of a decode failure.
+        // Serves only requests that ask for it: a `JFRequest` ignores it unless
+        // its `cachePolicy` says otherwise, as library and watch state is live.
         //
         // No disk tier: responses hold one account's library and watch state,
         // and a shared on-disk store would outlive the sign-out and be readable

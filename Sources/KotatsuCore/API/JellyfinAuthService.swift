@@ -77,12 +77,8 @@ public actor JellyfinAuthService: AuthService {
     ) async throws -> T {
         let snapshot = JellyfinSnapshotRequest(
             server: server, accessToken: nil, deviceId: http.deviceId)
-        let data = try await snapshot.perform(method, path: path, query: query, body: body)
-        do {
-            return try JellyfinJSON.decoder.decode(T.self, from: data)
-        } catch {
-            throw JellyfinAPIError.decoding(underlying: AppLogger.errorKind(error))
-        }
+        return try await snapshot.performDecoding(
+            method, path: path, query: query, body: body, as: type)
     }
 
     // MARK: - Discovery

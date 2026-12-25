@@ -14,9 +14,7 @@ extension JellyfinSyncPlayService {
     public func refreshClockSync() async -> SyncPlayTimeSync? {
         guard !isShutDown else { return nil }
         do {
-            var request = try http.makeURLRequest(for: GetUtcTimeRequest())
-            // The shared session stores every 2xx; a replayed time is garbage.
-            request.cachePolicy = .reloadIgnoringLocalCacheData
+            let request = try http.makeURLRequest(for: GetUtcTimeRequest())
             let clientSend = Date()
             let times = try await http.performDecoding(
                 request, as: UtcTimeResponseDTO.self, decoder: JellyfinJSON.decoder)

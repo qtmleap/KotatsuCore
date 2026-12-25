@@ -230,6 +230,19 @@ final class JellyfinPlaybackServiceTests: XCTestCase {
       "https://cdn.example.com/a.m3u8?b=1")
   }
 
+  /// Only a scheme with a host makes a URL absolute, not a name that starts alike.
+  func testRelativePathsStartingWithHTTPResolveAgainstTheServer() throws {
+    let base = try XCTUnwrap(URL(string: "https://example.com/jf"))
+    for raw in ["http_sub.vtt", "https.vtt", "HTTP/a.vtt?b=1", "http:sub.vtt", "http///a.vtt"] {
+      XCTAssertEqual(
+        try ServerRelativeURL.resolve(raw, against: base).absoluteString,
+        "https://example.com/jf/" + raw)
+    }
+    for raw in ["https://cdn.example.com/a.vtt?b=1", "HTTP://cdn.example.com:8080/a.vtt"] {
+      XCTAssertEqual(try ServerRelativeURL.resolve(raw, against: base).absoluteString, raw)
+    }
+  }
+
   func testUnparsableServerURLThrowsInsteadOfCrashing() throws {
     let bad = try XCTUnwrap(
       URL(dataRepresentation: Data("http://[::1".utf8), relativeTo: nil))

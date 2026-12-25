@@ -2,6 +2,8 @@ import Foundation
 
 public actor MockSyncPlayService: SyncPlayService {
     private var _currentGroup: SyncPlayGroup?
+    private var joiningGroup: SyncPlayGroup?
+    private var holdsJoins = false
     /// Thrown once by the next `sendReady`, then cleared.
     public private(set) var nextReadyError: (any Error)?
     /// Thrown once by the next `notifyBuffering`, then cleared.
@@ -32,6 +34,34 @@ public actor MockSyncPlayService: SyncPlayService {
     }
 
     public var currentGroup: SyncPlayGroup? { _currentGroup }
+
+    public var membershipState: SyncPlayMembershipState {
+        joiningGroup.map { .joining($0) } ?? _currentGroup.map { .joined($0) } ?? .none
+    }
+
+    /// Leaves later joins pending until `confirmPendingJoin` or
+    /// `timeOutPendingJoin`. By default a join is confirmed right away.
+    public func setHoldsJoins(_ holdsJoins: Bool) {
+        self.holdsJoins = holdsJoins
+    }
+
+    public func confirmPendingJoin() {
+        guard let group = joiningGroup else { return }
+        enter(group)
+    }
+
+    public func timeOutPendingJoin() {
+        guard let group = joiningGroup else { return }
+        joiningGroup = nil
+        eventContinuation.yield(.joinTimedOut(groupId: group.id))
+        eventContinuation.yield(_currentGroup.map { .groupChanged($0) } ?? .disconnected)
+    }
+
+    private func enter(_ group: SyncPlayGroup) {
+        joiningGroup = nil
+        _currentGroup = group
+        eventContinuation.yield(.groupChanged(group))
+    }
 
     public func setNextReadyError(_ error: (any Error)?) {
         nextReadyError = error
@@ -64,19 +94,20 @@ public actor MockSyncPlayService: SyncPlayService {
             currentItemId: nil,
             participants: []
         )
-        _currentGroup = group
-        eventContinuation.yield(.groupChanged(group))
+        enter(group)
         return group
     }
 
     public func joinGroup(id: String) async throws {
         try await Task.sleep(for: .milliseconds(300))
         let group = SampleData.syncPlayGroups.first { $0.id == id } ?? SampleData.syncPlayGroups[0]
-        _currentGroup = group
-        eventContinuation.yield(.groupChanged(group))
+        guard holdsJoins else { return enter(group) }
+        joiningGroup = group
+        eventContinuation.yield(.groupJoining(group))
     }
 
     public func leaveGroup() async throws {
+        joiningGroup = nil
         _currentGroup = nil
         eventContinuation.yield(.disconnected)
     }

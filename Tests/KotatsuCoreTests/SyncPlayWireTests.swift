@@ -615,7 +615,8 @@ final class SyncPlayWireTests: XCTestCase {
         let (events, current) = try await f.barrierThenCurrentGroup(
             [Self.zeroNotInGroup(Self.zeroCompact), Self.zeroNotInGroup(Self.zeroDashed)],
             barrierGroupId: "group-2")
-        XCTAssertEqual(events, [.groupChanged(Self.group2)])
+        // The barrier is a command only members receive, which confirms the join.
+        XCTAssertEqual(events, .joining(Self.group2) + [.groupChanged(Self.group2)])
         XCTAssertEqual(current, Self.group2)
     }
 

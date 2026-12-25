@@ -150,17 +150,21 @@ final class SyncPlayControlAndRefusalTests: XCTestCase {
         try await f.service.leaveGroup()
         await receive(f, "LibraryAccessDenied", "g1")
         try await joining.value
-        await assertOutcome(f, nil, [.disconnected])
+        await assertOutcome(f, nil, [.groupJoining(.unnamed("g1")), .disconnected])
     }
 
     /// A missing group is not named, so the refusal belongs to the join in flight
     /// and not to the provisional group of the join before it.
     func testUnscopedRefusalKeepsAnEarlierProvisionalGroupPollable() async throws {
-        let f = try await makeFixture(list: Self.list("g1", delay: 0.5))
+        var response = Self.noContent
+        let gate = ScriptedHTTPServer.Gate()
+        response.gate = gate
+        let f = try await makeFixture(joins: ["g2": response])
         try await f.service.joinGroup(id: "g1")
         let joining = Task { try await f.service.joinGroup(id: "g2") }
-        try await waitForRequest(f, "/SyncPlay/List", count: 2)
+        try await waitForRequest(f, "/SyncPlay/Join", count: 2)
         await receive(f, "GroupDoesNotExist", Self.zeroId)
+        gate.open()
         let error = await thrownError { try await joining.value }
         XCTAssertEqual(
             error as? SyncPlayError, .joinRejected(groupId: "g2", reason: .groupDoesNotExist))
@@ -168,7 +172,7 @@ final class SyncPlayControlAndRefusalTests: XCTestCase {
         let epoch = await f.service.membershipEpoch
         XCTAssertEqual(provisional, epoch, "a poll can still end it")
         let group = SyncPlayGroup(id: "g1", name: "N")
-        await assertOutcome(f, group, [.groupChanged(group)])
+        await assertOutcome(f, nil, pending: group, .joining(group))
     }
 
     /// One refusal is one failure: the rejoin throws it, so no event repeats it.
@@ -187,7 +191,7 @@ final class SyncPlayControlAndRefusalTests: XCTestCase {
             XCTAssertEqual(
                 error as? SyncPlayError, .joinRejected(groupId: "g1", reason: reason), type)
             await assertOutcome(
-                f, nil, [.groupChanged(SyncPlayGroup(id: "g1", name: "N")), .disconnected])
+                f, nil, .joining(SyncPlayGroup(id: "g1", name: "N")) + [.disconnected])
         }
     }
 
@@ -231,7 +235,7 @@ final class SyncPlayControlAndRefusalTests: XCTestCase {
     func makeFixture(
         control: Response = noContent, join: Response = noContent,
         joins: [String: Response] = [:], list: Response = list("g1"), thenList: Response? = nil,
-        resolutionTimeout: Duration = .seconds(60)
+        resolutionTimeout: Duration = .seconds(60), confirmationTimeout: Duration = .seconds(60)
     ) async throws -> Fixture {
         let lists = OSAllocatedUnfairLock(initialState: [list, thenList ?? list])
         let server = try ScriptedHTTPServer { request in
@@ -255,7 +259,7 @@ final class SyncPlayControlAndRefusalTests: XCTestCase {
                 userId: "user", deviceId: "device"),
             urlSession: session, reconnectDelays: [], keepAliveInterval: .seconds(60),
             sendKeepAlive: { _ in }, socketReadyTimeout: .zero, groupJoinedGrace: .zero,
-            joinResolutionTimeout: resolutionTimeout)
+            joinResolutionTimeout: resolutionTimeout, joinConfirmationTimeout: confirmationTimeout)
         addTeardownBlock {
             await service.shutdown()
             session.invalidateAndCancel()
@@ -311,12 +315,17 @@ final class SyncPlayControlAndRefusalTests: XCTestCase {
         }
     }
 
-    /// The final membership and every event; shutting down ends the stream.
+    /// The confirmed and pending group and every event; shutting down ends the stream.
     func assertOutcome(
-        _ f: Fixture, _ group: SyncPlayGroup?, _ expected: [SyncPlayEvent], line: UInt = #line
+        _ f: Fixture, _ group: SyncPlayGroup?, pending: SyncPlayGroup? = nil,
+        _ expected: [SyncPlayEvent], line: UInt = #line
     ) async {
         let current = await f.service.currentGroup
+        let joining = await f.service.pendingGroup
+        let hasTimer = await f.service.confirmationTask != nil
         await f.service.shutdown()
+        XCTAssertEqual(joining, pending, line: line)
+        XCTAssertEqual(hasTimer, pending != nil, "only a pending join may expire", line: line)
         XCTAssertEqual(current, group, line: line)
         do {
             let events = try await collect(f.service.events)

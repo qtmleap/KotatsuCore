@@ -1,4 +1,3 @@
-import Alamofire
 import Foundation
 
 // MARK: - JFRequest send
@@ -28,6 +27,7 @@ extension JellyfinHTTPClient {
         let url = try request.buildURL(baseURL: state.credentials.server.url)
         var urlRequest = URLRequest(url: url)
         urlRequest.httpMethod = request.method.rawValue
+        urlRequest.cachePolicy = request.cachePolicy
         if let body = try request.bodyData() {
             urlRequest.httpBody = body
             if urlRequest.value(forHTTPHeaderField: "Content-Type") == nil {
@@ -42,38 +42,17 @@ extension JellyfinHTTPClient {
 
 extension JellyfinHTTPClient {
     /// One-off request against an arbitrary URL that doesn't need auth (used
-    /// for `/System/Info/Public` during server discovery). Cancelling the
-    /// awaiting task cancels the request and throws `CancellationError`.
+    /// for `/System/Info/Public` during server discovery). Like
+    /// `JellyfinAuthService.discoverServer(url:)` it sends no cookies, gives up
+    /// after `JellyfinSnapshotRequest.timeout` and refuses a redirect out of the
+    /// server's scope. Cancelling the awaiting task cancels the request and throws
+    /// `CancellationError`.
     public static func discover(url: URL) async throws -> SystemInfoPublicDTO {
         try Task.checkCancellation()
-        let credentials = JellyfinCredentials(server: Server(id: "", name: "", url: url))
-        let response = await AF.request(
-            url.appendingPathComponent("System/Info/Public"),
-            headers: [
-                "Authorization": credentials.authorizationHeader,
-                "User-Agent": credentials.userAgent,
-            ]
-        )
-        .validate(statusCode: 200..<300)
-        .serializingData(automaticallyCancelling: true)
-        .response
-        switch response.result {
-        case .success(let data):
-            try Task.checkCancellation()
-            do {
-                return try JellyfinJSON.decoder.decode(SystemInfoPublicDTO.self, from: data)
-            } catch {
-                throw JellyfinAPIError.decoding(underlying: AppLogger.errorKind(error))
-            }
-        case .failure(let error):
-            if Task.isCancelled || error.isExplicitlyCancelledError { throw CancellationError() }
-            let status = response.response?.statusCode ?? 0
-            if status >= 400 {
-                let body = response.data.flatMap { String(data: $0, encoding: .utf8) }
-                throw JellyfinAPIError.fromStatus(status, body: body)
-            }
-            throw JellyfinAPIError.transport(underlying: AppLogger.errorKind(error))
-        }
+        let snapshot = JellyfinSnapshotRequest(
+            server: Server(id: "", name: "", url: url), accessToken: nil,
+            deviceId: DeviceProfileBuilder.persistentDeviceId())
+        return try await snapshot.performDecoding("GET", path: "/System/Info/Public")
     }
 }
 

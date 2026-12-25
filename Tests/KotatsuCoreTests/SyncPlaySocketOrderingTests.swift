@@ -54,10 +54,10 @@ final class SyncPlaySocketOrderingTests: XCTestCase {
                 error as? SyncPlayError,
                 .joinRejected(groupId: "group-2", reason: .accessDenied))
         } else {
-            try await waitUntil("the refusal") { await f.service.currentGroup == nil }
+            try await waitUntil("the refusal") { await f.service.membershipState == .none }
         }
-        let group = await f.service.currentGroup
-        XCTAssertNil(group)
+        let state = await f.service.membershipState
+        XCTAssertEqual(state, .none)
     }
 
     func testAColdJoinReceivesItsConfirmation() async throws {
@@ -67,9 +67,7 @@ final class SyncPlaySocketOrderingTests: XCTestCase {
                 data: SyncPlayWireFrames.groupInfo(id: "group-2", name: "Other")))
         try await f.service.joinGroup(id: "group-2")
         try await waitUntil("the confirmation") {
-            let group = await f.service.currentGroup
-            let provisional = await f.service.provisionalEpoch
-            return group?.id == "group-2" && provisional == nil
+            await f.service.currentGroup?.id == "group-2"
         }
     }
 
@@ -165,7 +163,7 @@ final class SyncPlaySocketOrderingTests: XCTestCase {
         try f.server.releaseUpgrade()
         try await newer.value
         XCTAssertEqual(f.server.log.filter { $0 == Self.join }.count, 1)
-        let group = await f.service.currentGroup
+        let group = await f.service.pendingGroup
         XCTAssertEqual(group?.id, "group-2")
     }
 
@@ -191,7 +189,7 @@ final class SyncPlaySocketOrderingTests: XCTestCase {
         await f.service.handleSyncPlayGroupUpdate(data: Data(frame.utf8))
         try f.server.releaseUpgrade()
         try await joining.value
-        let group = await f.service.currentGroup
+        let group = await f.service.pendingGroup
         XCTAssertEqual(group?.id, "group-2")
     }
 

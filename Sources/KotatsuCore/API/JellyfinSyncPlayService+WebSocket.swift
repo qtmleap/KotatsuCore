@@ -145,7 +145,7 @@ extension JellyfinSyncPlayService {
                 // Explicit leave/rejection paths still publish disconnected.
                 if _currentGroup != nil {
                     scheduleReconnect()
-                } else if pendingMembershipRequests == 0 {
+                } else if pendingMembershipRequests.isEmpty {
                     // A join or creation in flight is not a leave, and opens the
                     // socket again itself.
                     eventContinuation.yield(.disconnected)

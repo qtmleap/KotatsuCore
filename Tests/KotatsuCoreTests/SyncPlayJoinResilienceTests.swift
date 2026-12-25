@@ -13,9 +13,7 @@ final class SyncPlayJoinResilienceTests: XCTestCase {
         ("GroupDoesNotExist", zeroId, .groupDoesNotExist),
         ("LibraryAccessDenied", "g1", .accessDenied),
     ]
-    private static let placeholder = SyncPlayGroupInfoDTO(
-        groupId: "g1", groupName: nil, state: nil, participants: nil, lastUpdatedAt: nil
-    ).toDomain()
+    private static let placeholder = SyncPlayGroup.unnamed("g1")
     private static let full = SyncPlayGroup(id: "g1", name: "Movie Night")
 
     // MARK: - Provisional membership
@@ -23,15 +21,15 @@ final class SyncPlayJoinResilienceTests: XCTestCase {
     func testJoinSurvivesAFailedListAndGroupJoinedCompletesIt() async throws {
         let f = try await makeFixture(lists: [Self.failure])
         try await f.service.joinGroup(id: "g1")
-        let provisional = await f.service.currentGroup
-        XCTAssertEqual(provisional?.id, "g1")
+        let provisional = await f.service.membershipState
+        XCTAssertEqual(provisional, .joining(Self.placeholder))
         let hasSocket = await f.service.socketTask != nil
         XCTAssertTrue(hasSocket, "GroupJoined can only arrive over the socket")
 
         await receive(
             f, "GroupJoined", "g1", SyncPlayWireFrames.groupInfo(id: "g1", name: "Movie Night"))
         await assertOutcome(
-            f, Self.full, [.groupChanged(Self.placeholder), .groupChanged(Self.full)])
+            f, Self.full, [.groupJoining(Self.placeholder), .groupChanged(Self.full)])
     }
 
     func testTheNextListDescribesAProvisionalGroupOnce() async throws {
@@ -40,7 +38,8 @@ final class SyncPlayJoinResilienceTests: XCTestCase {
         _ = try await f.service.availableGroups()
         _ = try await f.service.availableGroups()
         await assertOutcome(
-            f, Self.full, [.groupChanged(Self.placeholder), .groupChanged(Self.full)])
+            f, nil, pending: Self.full,
+            [.groupJoining(Self.placeholder), .groupJoining(Self.full)])
     }
 
     func testAnotherFailedListKeepsTheProvisionalGroup() async throws {
@@ -50,7 +49,7 @@ final class SyncPlayJoinResilienceTests: XCTestCase {
             _ = try await f.service.availableGroups()
             XCTFail("the list itself still reports its failure")
         } catch {}
-        await assertOutcome(f, Self.placeholder, [.groupChanged(Self.placeholder)])
+        await assertOutcome(f, nil, pending: Self.placeholder, [.groupJoining(Self.placeholder)])
     }
 
     func testGroupJoinedDuringTheFailingListIsNotDowngraded() async throws {
@@ -59,7 +58,8 @@ final class SyncPlayJoinResilienceTests: XCTestCase {
         await receive(
             f, "GroupJoined", "g1", SyncPlayWireFrames.groupInfo(id: "g1", name: "Movie Night"))
         try await joining.value
-        await assertOutcome(f, Self.full, [.groupChanged(Self.full)])
+        await assertOutcome(
+            f, Self.full, [.groupJoining(Self.placeholder), .groupChanged(Self.full)])
     }
 
     func testCancellationAfterTheJoinTookEffectKeepsTheMembership() async throws {
@@ -67,7 +67,7 @@ final class SyncPlayJoinResilienceTests: XCTestCase {
         let joining = try await joinUntilListing(f)
         joining.cancel()
         try await joining.value
-        await assertOutcome(f, Self.placeholder, [.groupChanged(Self.placeholder)])
+        await assertOutcome(f, nil, pending: Self.placeholder, [.groupJoining(Self.placeholder)])
     }
 
     func testARejectedJoinStillThrows() async throws {
@@ -91,7 +91,7 @@ final class SyncPlayJoinResilienceTests: XCTestCase {
             await assertOutcome(
                 after, nil,
                 [
-                    .groupChanged(Self.placeholder), .joinRejected(groupId: "g1", reason: reason),
+                    .groupJoining(Self.placeholder), .joinRejected(groupId: "g1", reason: reason),
                     .disconnected,
                 ])
 
@@ -100,7 +100,7 @@ final class SyncPlayJoinResilienceTests: XCTestCase {
             await receive(before, type, id, "")
             await assertRejected(joining, reason)
             // Thrown, so not reported by event as well.
-            await assertOutcome(before, nil, reason == .accessDenied ? [] : [.disconnected])
+            await assertOutcome(before, nil, [.groupJoining(Self.placeholder), .disconnected])
         }
     }
 
@@ -111,7 +111,7 @@ final class SyncPlayJoinResilienceTests: XCTestCase {
             let joining = try await joinUntilListing(f)
             await receive(f, type, id, "")
             await assertRejected(joining, reason)
-            await assertOutcome(f, nil, reason == .accessDenied ? [] : [.disconnected])
+            await assertOutcome(f, nil, [.groupJoining(Self.placeholder), .disconnected])
         }
     }
 
@@ -124,7 +124,9 @@ final class SyncPlayJoinResilienceTests: XCTestCase {
         await receive(f, "LibraryAccessDenied", "g1", "")
         await assertRejected(joining, .accessDenied)
         let previous = SyncPlayGroup(id: "g0", name: "Movie Night")
-        await assertOutcome(f, previous, [.groupChanged(previous)])
+        await assertOutcome(
+            f, previous,
+            [.groupChanged(previous), .groupJoining(Self.placeholder), .groupChanged(previous)])
     }
 
     /// A late refusal of an earlier join says nothing about this one.
@@ -133,7 +135,7 @@ final class SyncPlayJoinResilienceTests: XCTestCase {
         let joining = try await joinUntilListing(f)
         await receive(f, "LibraryAccessDenied", "g2", "")
         try await joining.value
-        await assertOutcome(f, Self.full, [.groupChanged(Self.full)])
+        await assertOutcome(f, nil, pending: Self.full, .joining(Self.full))
     }
 
     /// A poll can describe a provisional group, but not confirm our membership:
@@ -150,7 +152,7 @@ final class SyncPlayJoinResilienceTests: XCTestCase {
         await assertOutcome(
             f, nil,
             [
-                .groupChanged(Self.placeholder), .groupChanged(Self.full),
+                .groupJoining(Self.placeholder), .groupJoining(Self.full),
                 .joinRejected(groupId: "g1", reason: .accessDenied), .disconnected,
             ])
     }
@@ -168,11 +170,11 @@ final class SyncPlayJoinResilienceTests: XCTestCase {
         }
     }
 
-    func testAListWithoutTheGroupEndsAProvisionalMembership() async throws {
+    func testAListWithoutTheGroupLeavesTheJoinPending() async throws {
         let f = try await makeFixture(lists: [Self.failure, Self.list("other")])
         try await f.service.joinGroup(id: "g1")
         _ = try await f.service.availableGroups()
-        await assertOutcome(f, nil, [.groupChanged(Self.placeholder), .disconnected])
+        await assertOutcome(f, nil, pending: Self.placeholder, [.groupJoining(Self.placeholder)])
     }
 
     /// The list is public, so naming the group does not confirm the join: the
@@ -181,15 +183,13 @@ final class SyncPlayJoinResilienceTests: XCTestCase {
         for (type, id, reason) in Self.refusals {
             let f = try await makeFixture(lists: [Self.list("g1")])
             try await f.service.joinGroup(id: "g1")
-            let joined = await f.service.currentGroup
-            XCTAssertEqual(joined, Self.full, type)
+            let joined = await f.service.membershipState
+            XCTAssertEqual(joined, .joining(Self.full), type)
             await receive(f, type, id, "")
             await assertOutcome(
                 f, nil,
-                [
-                    .groupChanged(Self.full), .joinRejected(groupId: "g1", reason: reason),
-                    .disconnected,
-                ])
+                .joining(Self.full)
+                    + [.joinRejected(groupId: "g1", reason: reason), .disconnected])
         }
     }
 
@@ -199,7 +199,7 @@ final class SyncPlayJoinResilienceTests: XCTestCase {
         await receiveGroupJoined(f)
         await receive(f, "LibraryAccessDenied", "g1", "")
         _ = try await f.service.availableGroups()
-        await assertOutcome(f, Self.full, [.groupChanged(Self.full), .groupChanged(Self.full)])
+        await assertOutcome(f, Self.full, .joining(Self.full) + [.groupChanged(Self.full)])
     }
 
     /// The list must not put a membership back in doubt that was confirmed
@@ -210,7 +210,9 @@ final class SyncPlayJoinResilienceTests: XCTestCase {
         await receiveGroupJoined(f)
         try await joining.value
         await receive(f, "LibraryAccessDenied", "g1", "")
-        await assertOutcome(f, Self.full, [.groupChanged(Self.full), .groupChanged(Self.full)])
+        await assertOutcome(
+            f, Self.full,
+            [.groupJoining(Self.placeholder), .groupChanged(Self.full), .groupChanged(Self.full)])
     }
 
     /// Rejoining changes nothing about whether the server confirmed us before.
@@ -233,7 +235,7 @@ final class SyncPlayJoinResilienceTests: XCTestCase {
         let joining = try await joinUntilListing(f)
         try await f.service.leaveGroup()
         try await joining.value
-        await assertOutcome(f, nil, [.disconnected])
+        await assertOutcome(f, nil, [.groupJoining(Self.placeholder), .disconnected])
     }
 
     func testNewerJoinIsNotOverwrittenByAnOlderFailingList() async throws {
@@ -242,7 +244,8 @@ final class SyncPlayJoinResilienceTests: XCTestCase {
         try await f.service.joinGroup(id: "g2")
         try await joining.value
         let newer = SyncPlayGroup(id: "g2", name: "Movie Night")
-        await assertOutcome(f, newer, [.groupChanged(newer)])
+        await assertOutcome(
+            f, nil, pending: newer, [.groupJoining(Self.placeholder)] + .joining(newer))
     }
 
     /// The server moved us on after this join, and said so before the list failed.
@@ -253,7 +256,7 @@ final class SyncPlayJoinResilienceTests: XCTestCase {
             f, "GroupJoined", "g2", SyncPlayWireFrames.groupInfo(id: "g2", name: "Movie Night"))
         try await joining.value
         let newer = SyncPlayGroup(id: "g2", name: "Movie Night")
-        await assertOutcome(f, newer, [.groupChanged(newer)])
+        await assertOutcome(f, newer, [.groupJoining(Self.placeholder), .groupChanged(newer)])
     }
 
     /// A poll that started while the group was provisional must not touch the
@@ -268,7 +271,8 @@ final class SyncPlayJoinResilienceTests: XCTestCase {
         try await f.service.joinGroup(id: "g2")
         _ = try await polling.value
         let newer = SyncPlayGroup(id: "g2", name: "Movie Night")
-        await assertOutcome(f, newer, [.groupChanged(Self.placeholder), .groupChanged(newer)])
+        await assertOutcome(
+            f, nil, pending: newer, [.groupJoining(Self.placeholder)] + .joining(newer))
     }
 
     // MARK: - Helpers
@@ -360,12 +364,17 @@ final class SyncPlayJoinResilienceTests: XCTestCase {
         }
     }
 
-    /// The final membership and every event; shutting down ends the stream.
+    /// The confirmed and pending group and every event; shutting down ends the stream.
     private func assertOutcome(
-        _ f: Fixture, _ group: SyncPlayGroup?, _ expected: [SyncPlayEvent], line: UInt = #line
+        _ f: Fixture, _ group: SyncPlayGroup?, pending: SyncPlayGroup? = nil,
+        _ expected: [SyncPlayEvent], line: UInt = #line
     ) async {
         let current = await f.service.currentGroup
+        let joining = await f.service.pendingGroup
+        let hasTimer = await f.service.confirmationTask != nil
         await f.service.shutdown()
+        XCTAssertEqual(joining, pending, line: line)
+        XCTAssertEqual(hasTimer, pending != nil, "only a pending join may expire", line: line)
         var events: [SyncPlayEvent] = []
         for await event in f.service.events { events.append(event) }
         XCTAssertEqual(current, group, line: line)

@@ -20,8 +20,8 @@ struct SyncPlayPendingCreation {
 extension JellyfinSyncPlayService {
     public func createGroup(name: String) async throws -> SyncPlayGroup {
         let epoch = beginMembershipChange()
-        pendingMembershipRequests += 1
-        defer { pendingMembershipRequests -= 1 }
+        pendingMembershipRequests.insert(epoch)
+        defer { finishMembershipRequest(epoch) }
         hasGroupActionOnCurrentSocket = false
         // Connects while the list loads.
         ensureSocketConnected()

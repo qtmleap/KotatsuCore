@@ -1,3 +1,4 @@
+import Alamofire
 import XCTest
 
 @testable import KotatsuCore
@@ -67,6 +68,21 @@ final class JellyfinHTTPClientTests: XCTestCase {
             _ = try await JellyfinHTTPClient.discover(url: url)
             XCTFail("404 must throw")
         } catch JellyfinAPIError.notFound {}
+    }
+
+    func testDiscoverRefusesACrossOriginRedirect() async throws {
+        let (other, otherURL) = try await start { _ in .json(["ServerName": "Other", "Id": "o"]) }
+        let (server, url) = try await start { _ in
+            .redirect(to: otherURL.absoluteString + "/System/Info/Public")
+        }
+        do {
+            _ = try await JellyfinHTTPClient.discover(url: url)
+            XCTFail("a refused redirect must not look like success")
+        } catch JellyfinAPIError.server(let status, _) {
+            XCTAssertEqual(status, 302)
+        }
+        XCTAssertEqual(server.requests.map(\.path), ["/System/Info/Public"])
+        XCTAssertTrue(other.requests.isEmpty)
     }
 
     // MARK: - 401
@@ -226,6 +242,45 @@ final class JellyfinHTTPClientTests: XCTestCase {
         let fresh = try await fetch()
         XCTAssertGreaterThan(fresh, stale)
         XCTAssertEqual(fresh, hits.count, "must come from the server after clearCache()")
+    }
+
+    private struct LiveRequest: JFRequest {
+        typealias Response = Payload
+        let method: HTTPMethod = .get
+        let path = "/live"
+    }
+
+    private struct CacheableRequest: JFRequest {
+        let method: HTTPMethod = .get
+        let path = "/static"
+        let cachePolicy: URLRequest.CachePolicy = .useProtocolCachePolicy
+    }
+
+    func testRequestsIgnoreCachesUnlessTheyOptIn() throws {
+        let client = makeClient(try XCTUnwrap(URL(string: "https://example.com")))
+        for policy in [
+            try client.makeURLRequest(for: LiveRequest()).cachePolicy,
+            try client.makeURLRequest(for: SyncPlayListRequest()).cachePolicy,
+        ] {
+            XCTAssertEqual(policy, .reloadIgnoringLocalCacheData)
+        }
+        XCTAssertEqual(
+            try client.makeURLRequest(for: CacheableRequest()).cachePolicy, .useProtocolCachePolicy)
+    }
+
+    /// The response is cacheable and stored, yet every send reaches the server.
+    func testALiveRequestIsNeverAnsweredFromTheCache() async throws {
+        let hits = Counter()
+        let (_, url) = try await start { _ in
+            var response = ScriptedHTTPServer.Response.json(["n": hits.next()])
+            response.headers["Cache-Control"] = "max-age=3600"
+            return response
+        }
+        let client = makeClient(url)
+        for expected in 1...5 {
+            let value = try await client.send(LiveRequest()).n
+            XCTAssertEqual(value, expected)
+        }
     }
 
     func testResponsesAreNeverCachedOnDisk() throws {

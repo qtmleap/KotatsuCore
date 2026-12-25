@@ -28,10 +28,12 @@ extension JellyfinSyncPlayService {
 
     /// True when an update/command scoped to `groupId` should be ignored
     /// because it targets a group other than the cached current one. With no
-    /// scope or no cached group there is nothing to contradict.
+    /// scope or no cached group there is nothing to contradict. While a join is
+    /// pending, the confirmed group it would replace is ours as well.
     private func isForeign(_ groupId: String?) -> Bool {
         guard let groupId, !groupId.isEmpty, let current = _currentGroup else { return false }
-        return Self.normalizedId(groupId) != Self.normalizedId(current.id)
+        return !Self.isSameGroup(groupId, current.id)
+            && !(confirmedGroupBehindProvisional.map { Self.isSameGroup(groupId, $0.id) } ?? false)
     }
 
     /// Re-encodes a polymorphic inner payload only when it is a valid JSON
@@ -110,7 +112,6 @@ extension JellyfinSyncPlayService {
                 return
             }
             let group = dto.toDomain()
-            groupJoinedCount += 1
             noteJoinAccepted(id: group.id)
             noteJoinedDuringCreation(group, serverName: dto.groupName)
             _currentGroup = group

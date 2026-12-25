@@ -111,9 +111,9 @@ final class SyncPlayReconnectAndShutdownTests: XCTestCase {
         _ = try await f.service.createGroup(name: "Late")
         try await f.service.joinGroup(id: "group-2")
         let after = await f.service.socketTask
-        let lateGroup = await f.service.currentGroup
+        let lateState = await f.service.membershipState
         XCTAssertNil(after)
-        XCTAssertNil(lateGroup)
+        XCTAssertEqual(lateState, .none)
         XCTAssertEqual(f.server.upgradeAttempts.count, 1)
     }
 

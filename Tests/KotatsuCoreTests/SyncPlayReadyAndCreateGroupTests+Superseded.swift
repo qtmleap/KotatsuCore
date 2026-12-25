@@ -16,8 +16,8 @@ extension SyncPlayReadyAndCreateGroupTests {
         let error = await thrownError { _ = try await creating.value }
         XCTAssertTrue(error is JellyfinAPIError, "\(String(describing: error))")
         let (current, events) = await outcome(f)
-        XCTAssertEqual(current?.id, "target")
-        XCTAssertEqual(events, [.groupChanged(SyncPlayGroup(id: "target", name: "Target"))])
+        XCTAssertNil(current, "joining, not confirmed")
+        XCTAssertEqual(events, .joining(SyncPlayGroup(id: "target", name: "Target")))
     }
 
     func testLeaveWhileCreationWaitsForGroupJoinedDisconnectsOnce() async throws {
@@ -83,7 +83,7 @@ extension SyncPlayReadyAndCreateGroupTests {
         XCTAssertEqual(created.id, "b")
         let (current, events) = await outcome(f)
         XCTAssertEqual(current, created)
-        XCTAssertEqual(events, [.groupChanged(created)])
+        XCTAssertEqual(events, [.groupJoining(.unnamed("a")), .groupChanged(created)])
     }
 
     /// Nobody waits for the creation any more, but the server did carry it out.
@@ -104,7 +104,12 @@ extension SyncPlayReadyAndCreateGroupTests {
         try await joining.value
         let (current, events) = await outcome(f)
         XCTAssertEqual(current?.id, "b")
-        XCTAssertEqual(events, [.groupChanged(SyncPlayGroup(id: "b", name: "Movie Night"))])
+        XCTAssertEqual(
+            events,
+            [
+                .groupJoining(.unnamed("a")),
+                .groupChanged(SyncPlayGroup(id: "b", name: "Movie Night")),
+            ])
     }
 
     /// A late confirmation of the group being left supersedes no leave.

@@ -6,7 +6,7 @@ import Foundation
 /// supported.
 enum ServerRelativeURL {
     static func resolve(_ raw: String, against serverURL: URL) throws -> URL {
-        if raw.lowercased().hasPrefix("http") {
+        if isAbsoluteHTTP(raw) {
             guard let url = URL(string: raw) else { throw JellyfinAPIError.invalidURL }
             return url
         }
@@ -27,6 +27,13 @@ enum ServerRelativeURL {
         comps.fragment = nil
         guard let url = comps.url else { throw JellyfinAPIError.invalidURL }
         return url
+    }
+
+    /// A relative path may itself start with "http", as in `http_sub.vtt`.
+    private static func isAbsoluteHTTP(_ raw: String) -> Bool {
+        guard let comps = URLComponents(string: raw), let scheme = comps.scheme?.lowercased()
+        else { return false }
+        return (scheme == "http" || scheme == "https") && !(comps.host ?? "").isEmpty
     }
 
     /// Percent-encodes everything outside `allowed` while keeping valid `%XX`

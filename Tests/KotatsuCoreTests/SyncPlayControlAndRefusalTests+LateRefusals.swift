@@ -6,7 +6,7 @@ import XCTest
 extension SyncPlayControlAndRefusalTests {
     // MARK: - Refusals after the join returned
 
-    /// The list may omit the group, so nothing was published that could be ended.
+    /// The list may omit the group, but the join is pending all the same.
     func testLateRefusalAfterAListWithoutTheGroupIsReportedOnce() async throws {
         for (type, id, reason) in Self.lateRefusals {
             for list: Response in [.json([]), Self.list("other")] {
@@ -14,12 +14,17 @@ extension SyncPlayControlAndRefusalTests {
                 try await f.service.joinGroup(id: "g1")
                 await receive(f, type, id)
                 await receive(f, "LibraryAccessDenied", "g1")
-                await assertOutcome(f, nil, [.joinRejected(groupId: "g1", reason: reason)])
+                await assertOutcome(
+                    f, nil,
+                    [
+                        .groupJoining(.unnamed("g1")),
+                        .joinRejected(groupId: "g1", reason: reason), .disconnected,
+                    ])
             }
         }
     }
 
-    func testLateRefusalAfterAPollRemovedTheProvisionalGroupIsReportedOnce() async throws {
+    func testLateRefusalAfterAPollWithoutTheGroupIsReportedOnce() async throws {
         let f = try await makeFixture(thenList: .json([]))
         try await f.service.joinGroup(id: "g1")
         _ = try await f.service.availableGroups()
@@ -27,10 +32,8 @@ extension SyncPlayControlAndRefusalTests {
         await receive(f, "LibraryAccessDenied", "g1")
         await assertOutcome(
             f, nil,
-            [
-                .groupChanged(SyncPlayGroup(id: "g1", name: "N")), .disconnected,
-                .joinRejected(groupId: "g1", reason: .groupDoesNotExist),
-            ])
+            .joining(Self.g1)
+                + [.joinRejected(groupId: "g1", reason: .groupDoesNotExist), .disconnected])
     }
 
     func testLateRefusalKeepsAnEarlierConfirmedMembership() async throws {
@@ -41,7 +44,10 @@ extension SyncPlayControlAndRefusalTests {
         let group = SyncPlayGroup(id: "g0", name: "N")
         await assertOutcome(
             f, group,
-            [.groupChanged(group), .joinRejected(groupId: "g1", reason: .groupDoesNotExist)])
+            [
+                .groupChanged(group), .groupJoining(.unnamed("g1")),
+                .joinRejected(groupId: "g1", reason: .groupDoesNotExist), .groupChanged(group),
+            ])
     }
 
     /// Confirmation, a newer change and time all settle a join for good.
@@ -58,7 +64,7 @@ extension SyncPlayControlAndRefusalTests {
             ("member frame", .seconds(60), { await self.receive($0, "StateUpdate", "g1") }),
             ("leave", .seconds(60), { try await $0.service.leaveGroup() }),
             ("create", .seconds(60), { _ = try? await $0.service.createGroup(name: "N") }),
-            ("timeout", .zero, { _ in }),
+            ("timeout", .zero, { await $0.service.reachConfirmationDeadline() }),
         ]
         for (name, timeout, settle) in cases {
             let f = try await makeFixture(list: .json([]), resolutionTimeout: timeout)
@@ -82,27 +88,24 @@ extension SyncPlayControlAndRefusalTests {
             for _ in 0..<2 { await receive(f, type, id) }
             await assertOutcome(
                 f, Self.g0,
-                [
-                    .groupChanged(Self.g0), .groupChanged(Self.g1),
-                    .joinRejected(groupId: "g1", reason: reason), .groupChanged(Self.g0),
-                ])
+                Self.joiningOverG0
+                    + [.joinRejected(groupId: "g1", reason: reason), .groupChanged(Self.g0)])
         }
     }
 
-    func testAPollThatRemovesAPublishedGroupRestoresTheConfirmedMembership() async throws {
+    /// A list says nothing about the join, so ending it silently would leave the
+    /// user without a reason.
+    func testAPollWithoutTheGroupKeepsTheJoinPending() async throws {
         for (type, id, reason) in Self.lateRefusals {
             let f = try await confirmedThenProvisional(thenList: .json([]))
-            // The second poll finds a confirmed membership, which it cannot end.
             for _ in 0..<2 { _ = try await f.service.availableGroups() }
-            let restored = await f.service.currentGroup
-            XCTAssertEqual(restored, Self.g0)
+            let state = await f.service.membershipState
+            XCTAssertEqual(state, .joining(Self.g1))
             for _ in 0..<2 { await receive(f, type, id) }
             await assertOutcome(
                 f, Self.g0,
-                [
-                    .groupChanged(Self.g0), .groupChanged(Self.g1), .groupChanged(Self.g0),
-                    .joinRejected(groupId: "g1", reason: reason),
-                ])
+                Self.joiningOverG0
+                    + [.joinRejected(groupId: "g1", reason: reason), .groupChanged(Self.g0)])
         }
     }
 
@@ -116,23 +119,23 @@ extension SyncPlayControlAndRefusalTests {
         await receive(described, "LibraryAccessDenied", "g1")
         await assertOutcome(
             described, Self.g0,
-            [
-                .groupChanged(Self.g0), .groupChanged(Self.g1), .groupChanged(renamed),
-                .joinRejected(groupId: "g1", reason: .accessDenied), .groupChanged(Self.g0),
+            Self.joiningOverG0 + [
+                .groupJoining(renamed), .joinRejected(groupId: "g1", reason: .accessDenied),
+                .groupChanged(Self.g0),
             ])
 
         // Rejoining "g0" itself does not put it in doubt either.
-        for id in ["g2", "g0"] {
+        let g2 = SyncPlayGroup(id: "g2", name: "N")
+        for (id, joining) in [("g2", .joining(g2)), ("g0", [.groupJoining(Self.g0)])]
+            as [(String, [SyncPlayEvent])]
+        {
             let f = try await confirmedThenProvisional(thenList: Self.list(id))
             try await f.service.joinGroup(id: id)
             await receive(f, "LibraryAccessDenied", id)
             await assertOutcome(
                 f, Self.g0,
-                [
-                    .groupChanged(Self.g0), .groupChanged(Self.g1),
-                    .groupChanged(SyncPlayGroup(id: id, name: "N")),
-                    .joinRejected(groupId: id, reason: .accessDenied), .groupChanged(Self.g0),
-                ])
+                Self.joiningOverG0 + joining
+                    + [.joinRejected(groupId: id, reason: .accessDenied), .groupChanged(Self.g0)])
         }
     }
 
@@ -141,11 +144,17 @@ extension SyncPlayControlAndRefusalTests {
         for type in ["GroupLeft", "NotInGroup", "GroupDoesNotExist"] {
             let f = try await confirmedThenProvisional(thenList: .json([]))
             await receive(f, type, "g0")
+            let state = await f.service.membershipState
+            XCTAssertEqual(state, .joining(Self.g1), "\(type) does not concern g1")
             let current = await f.service.currentGroup
-            XCTAssertEqual(current, Self.g1, "\(type) does not concern g1")
-            _ = try await f.service.availableGroups()
+            XCTAssertNil(current, type)
+            await f.service.reachConfirmationDeadline()
             await assertOutcome(
-                f, nil, [.groupChanged(Self.g0), .groupChanged(Self.g1), .disconnected])
+                f, nil,
+                Self.joiningOverG0 + [
+                    .disconnected, .groupJoining(Self.g1), .joinTimedOut(groupId: "g1"),
+                    .disconnected,
+                ])
         }
     }
 
@@ -160,7 +169,10 @@ extension SyncPlayControlAndRefusalTests {
                         $0, "GroupJoined", "g1", SyncPlayWireFrames.groupInfo(id: "g1", name: "N"))
                 }
             ),
-            ("member frame", Self.g1, [], { await self.receive($0, "StateUpdate", "g1") }),
+            (
+                "member frame", Self.g1, [.groupChanged(Self.g1)],
+                { await self.receive($0, "StateUpdate", "g1") }
+            ),
             ("GroupLeft", nil, [.disconnected], { await self.receive($0, "GroupLeft", "g1") }),
             ("leave", nil, [.disconnected], { try await $0.service.leaveGroup() }),
             // Answered with 204 and never identified; the server left "g0" for it.
@@ -178,7 +190,7 @@ extension SyncPlayControlAndRefusalTests {
             let all = try await collect(f.service.events)
             XCTAssertEqual(
                 all.filter { !rejections(all).contains($0) },
-                [.groupChanged(Self.g0), .groupChanged(Self.g1)] + events, name)
+                Self.joiningOverG0 + events, name)
         }
     }
 
@@ -192,10 +204,8 @@ extension SyncPlayControlAndRefusalTests {
         _ = try? await creating.value
         await assertOutcome(
             f, nil,
-            [
-                .groupChanged(Self.g0), .groupChanged(Self.g1),
-                .joinRejected(groupId: "g1", reason: .accessDenied), .disconnected,
-            ])
+            Self.joiningOverG0
+                + [.joinRejected(groupId: "g1", reason: .accessDenied), .disconnected])
     }
 
     // MARK: - Overlapping joins
@@ -251,8 +261,10 @@ extension SyncPlayControlAndRefusalTests {
 
     // MARK: - Helpers
 
-    private static let g0 = SyncPlayGroup(id: "g0", name: "N")
-    private static let g1 = SyncPlayGroup(id: "g1", name: "N")
+    static let g0 = SyncPlayGroup(id: "g0", name: "N")
+    static let g1 = SyncPlayGroup(id: "g1", name: "N")
+    /// What `confirmedThenProvisional` emits.
+    static let joiningOverG0: [SyncPlayEvent] = [.groupChanged(g0)] + .joining(g1)
     private static let lateRefusals: [(String, String, SyncPlayRejectionReason)] = [
         ("GroupDoesNotExist", zeroId, .groupDoesNotExist),
         ("GroupDoesNotExist", "g1", .groupDoesNotExist),
@@ -260,12 +272,15 @@ extension SyncPlayControlAndRefusalTests {
     ]
 
     /// "g0" is confirmed and "g1", which the list names, is published over it.
-    private func confirmedThenProvisional(thenList: Response? = nil) async throws -> Fixture {
-        let f = try await makeFixture(thenList: thenList)
+    func confirmedThenProvisional(
+        thenList: Response? = nil, confirmationTimeout: Duration = .seconds(60)
+    ) async throws -> Fixture {
+        let f = try await makeFixture(
+            thenList: thenList, confirmationTimeout: confirmationTimeout)
         await receive(f, "GroupJoined", "g0", SyncPlayWireFrames.groupInfo(id: "g0", name: "N"))
         try await f.service.joinGroup(id: "g1")
-        let current = await f.service.currentGroup
-        XCTAssertEqual(current, Self.g1)
+        let state = await f.service.membershipState
+        XCTAssertEqual(state, .joining(Self.g1))
         return f
     }
 

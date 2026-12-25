@@ -19,11 +19,15 @@ public protocol JFRequest: Sendable {
     var path: String { get }
     var query: [String: String?] { get }
     var body: JFBody { get }
+    /// By default a response never comes from a cache, as nearly every endpoint
+    /// returns live state. One whose response cannot go stale may opt back in.
+    var cachePolicy: URLRequest.CachePolicy { get }
 }
 
 extension JFRequest {
     public var query: [String: String?] { [:] }
     public var body: JFBody { .none }
+    public var cachePolicy: URLRequest.CachePolicy { .reloadIgnoringLocalCacheData }
 }
 
 /// Body payload for a `JFRequest`. Encodable covers the common Codable-DTO

@@ -228,8 +228,8 @@ final class SyncPlayReadyAndCreateGroupTests: XCTestCase {
         let created = try await creating.value
         XCTAssertEqual(created.id, "mine")
         let (current, events) = await outcome(f)
-        XCTAssertEqual(current?.id, "target")
-        XCTAssertEqual(events, [.groupChanged(SyncPlayGroup(id: "target", name: "Target"))])
+        XCTAssertNil(current, "joining, not confirmed")
+        XCTAssertEqual(events, .joining(SyncPlayGroup(id: "target", name: "Target")))
     }
 
     func testLeaveWhileCreationIsIdentifiedByTheListWins() async throws {

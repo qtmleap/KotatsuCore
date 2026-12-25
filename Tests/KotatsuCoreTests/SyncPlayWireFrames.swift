@@ -1,5 +1,7 @@
 import Foundation
 
+@testable import KotatsuCore
+
 /// Builders for full-shape Jellyfin WebSocket frames (metadata included).
 enum SyncPlayWireFrames {
     static let wireDate = "2026-01-02T03:04:05.123Z"
@@ -55,5 +57,22 @@ enum SyncPlayWireFrames {
 
     static func other(messageType: String, data: Any = [String: Any]()) -> String {
         json(["MessageType": messageType, "MessageId": "m-3", "Data": data])
+    }
+}
+
+extension SyncPlayGroup {
+    /// How a group is described while only its id is known.
+    static func unnamed(_ id: String) -> SyncPlayGroup {
+        SyncPlayGroupInfoDTO(
+            groupId: id, groupName: nil, state: nil, participants: nil, lastUpdatedAt: nil
+        ).toDomain()
+    }
+}
+
+extension [SyncPlayEvent] {
+    /// A join of a group unknown so far: pending once the server accepted it, and
+    /// described once the list arrived.
+    static func joining(_ group: SyncPlayGroup) -> [SyncPlayEvent] {
+        [.groupJoining(.unnamed(group.id)), .groupJoining(group)]
     }
 }

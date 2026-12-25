@@ -100,6 +100,19 @@ struct JellyfinSnapshotRequest: Sendable {
         return data
     }
 
+    /// `perform`, decoding the response body.
+    func performDecoding<T: Decodable & Sendable>(
+        _ method: String, path: String, query: [URLQueryItem] = [], body: Data? = nil,
+        as type: T.Type = T.self
+    ) async throws -> T {
+        let data = try await perform(method, path: path, query: query, body: body)
+        do {
+            return try JellyfinJSON.decoder.decode(T.self, from: data)
+        } catch {
+            throw JellyfinAPIError.decoding(underlying: AppLogger.errorKind(error))
+        }
+    }
+
     /// Percent-encodes one raw id as a single path segment.
     static func pathSegment(_ raw: String) -> String {
         var allowed = CharacterSet.urlPathAllowed

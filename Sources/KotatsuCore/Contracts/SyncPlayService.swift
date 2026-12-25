@@ -13,11 +13,20 @@ public enum SyncPlayError: Error, Sendable, Equatable {
 }
 
 public protocol SyncPlayService: Sendable {
+    /// The group the server confirmed we are in. Never one we are only joining:
+    /// see `membershipState` and `pendingGroup`.
     var currentGroup: SyncPlayGroup? { get async }
+    /// Tells a pending join from a confirmed membership. By default derived from
+    /// `currentGroup`, for services whose joins are confirmed when they return.
+    var membershipState: SyncPlayMembershipState { get async }
     var events: AsyncStream<SyncPlayEvent> { get }
 
     func availableGroups() async throws -> [SyncPlayGroup]
     func createGroup(name: String) async throws -> SyncPlayGroup
+    /// Returns once the server accepted the request, which does not mean that it let
+    /// us in: the group may still be pending. `SyncPlayEvent.groupChanged` confirms
+    /// it, and `joinTimedOut` reports that nothing did, possibly before this returns.
+    ///
     /// Throws `SyncPlayError.joinRejected` when the server refuses the join before
     /// this returns. One that arrives later is reported by
     /// `SyncPlayEvent.joinRejected` instead; each refusal is reported only once.
@@ -81,7 +90,8 @@ public protocol SyncPlayService: Sendable {
     func refreshClockSync() async -> SyncPlayTimeSync?
 
     /// Drop the event transport and any pending reconnect without leaving the
-    /// group. The next group request opens it again.
+    /// group. The next group request opens it again. A join still pending is given
+    /// up, as nothing could confirm it any more.
     func disconnect() async
 
     /// Permanently tear the service down when its owner replaces it: closes
@@ -91,6 +101,17 @@ public protocol SyncPlayService: Sendable {
 }
 
 extension SyncPlayService {
+    public var membershipState: SyncPlayMembershipState {
+        get async { await currentGroup.map { .joined($0) } ?? .none }
+    }
+
+    /// The group we asked to join and the server has not confirmed yet.
+    public var pendingGroup: SyncPlayGroup? {
+        get async {
+            if case .joining(let group) = await membershipState { group } else { nil }
+        }
+    }
+
     public func sendPlay() async throws { await requestPlay(positionSeconds: 0) }
     public func sendPause() async throws { await requestPause(positionSeconds: 0) }
     public func sendSeek(toSeconds positionSeconds: TimeInterval) async throws {

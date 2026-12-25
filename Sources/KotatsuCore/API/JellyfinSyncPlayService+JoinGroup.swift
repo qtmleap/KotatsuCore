@@ -14,30 +14,35 @@ struct SyncPlayUnresolvedJoin {
     var refusal: Refusal?
     /// Set once `joinGroup` returned; a refusal is reported by event from then on.
     var expiry: ContinuousClock.Instant?
+    /// Already reported as timed out, even if `joinGroup` still runs, so a refusal
+    /// is only absorbed.
+    var isTimedOut = false
 }
 
 // Joining a group. A 204 also answers joins the server refuses over the socket,
-// so the membership stays provisional until a frame sent to members confirms it.
-// The list only describes the group: it neither confirms nor undoes the join.
+// so the membership stays provisional until a frame sent to members confirms it, or
+// is given up: see `expireProvisionalGroupIfDue`.
+// The list only describes the group: it neither confirms nor undoes the join, nor
+// does it delay the deadline.
 extension JellyfinSyncPlayService {
     public func availableGroups() async throws -> [SyncPlayGroup] {
         let epoch = provisionalEpoch
         let groups = try await listGroups()
         if let epoch, epoch == provisionalEpoch, epoch == membershipEpoch {
-            updateProvisionalGroup(from: groups, epoch: epoch)
+            describeProvisionalGroup(from: groups, epoch: epoch)
         }
         return groups
     }
 
     /// Throws when the server did not accept the request, or refused the join over
     /// the socket meanwhile. A join that a newer change superseded returns quietly.
-    /// The group is published as provisional, by its id alone if it cannot be
-    /// described yet. A list may describe it, but only a frame sent to members
-    /// confirms it.
+    /// The group is published as provisional once the server accepted the request, by
+    /// its id alone if no list has described it yet. Only a frame sent to members confirms
+    /// it. A join that times out while the list loads also returns quietly.
     public func joinGroup(id: String) async throws {
         let epoch = beginMembershipChange()
-        pendingMembershipRequests += 1
-        defer { pendingMembershipRequests -= 1 }
+        pendingMembershipRequests.insert(epoch)
+        defer { finishMembershipRequest(epoch) }
         hasGroupActionOnCurrentSocket = false
         // The refusal and `GroupJoined` only ever come over the socket.
         await prepareSocket(for: epoch)
@@ -45,7 +50,6 @@ extension JellyfinSyncPlayService {
         guard isNewestMembershipChange(epoch) else { return }
 
         // Not before the wait: frames until here are about earlier requests.
-        let priorJoinedCount = groupJoinedCount
         unresolvedJoins[epoch] = SyncPlayUnresolvedJoin(groupId: id)
         do {
             _ = try await http.send(SyncPlayJoinRequest(groupId: id))
@@ -63,8 +67,10 @@ extension JellyfinSyncPlayService {
             unresolvedJoins[epoch] = nil
             return
         }
+        // Before the list, whose response may take longer than the confirmation.
+        beginAwaitingConfirmation(of: id, epoch: epoch)
 
-        var groups: [SyncPlayGroup]?
+        var groups: [SyncPlayGroup] = []
         do {
             groups = try await listGroups()
         } catch {
@@ -73,32 +79,16 @@ extension JellyfinSyncPlayService {
         }
         guard membershipEpoch == epoch else { return }
 
-        let isInGroup = _currentGroup.map { Self.isSameGroup($0.id, id) } ?? false
-        // `GroupJoined` frames arrive in the order the server applied them. If
-        // one came in meanwhile and we are not in this group, it was overtaken.
-        let isOvertaken = groupJoinedCount != priorJoinedCount && !isInGroup
         // The list is public: naming the group does not contradict a refusal.
         let refusal = unresolvedJoins[epoch]?.refusal
-        if isOvertaken || refusal != nil {
-            // The frames already left the membership as the server has it. A
-            // group still provisional from an earlier join stays pollable.
-            if provisionalEpoch != nil { provisionalEpoch = epoch }
-        } else {
-            // A member frame may have confirmed the join while the list loaded,
-            // and rejoining a group does not put a confirmed membership in doubt.
-            let isConfirmed = isInGroup && provisionalEpoch == nil
-            let listed = groups?.first { Self.isSameGroup($0.id, id) }
-            if let listed {
-                if isConfirmed {
-                    publish(listed)
-                } else {
-                    publishProvisional(listed, epoch: epoch)
-                }
-            } else if groups == nil, !isInGroup {
-                publishProvisional(SyncPlayGroupInfoDTO.placeholder(id: id), epoch: epoch)
-            } else if isInGroup, !isConfirmed {
-                provisionalEpoch = epoch
-            }
+        let isConfirmed =
+            provisionalEpoch == nil && _currentGroup.map { Self.isSameGroup($0.id, id) } ?? false
+        if provisionalEpoch == epoch {
+            describeProvisionalGroup(from: groups, epoch: epoch)
+        } else if isConfirmed, refusal == nil,
+            let listed = groups.first(where: { Self.isSameGroup($0.id, id) })
+        {
+            publish(listed)
         }
         ensureSocketConnected()
         scheduleClockSync()
@@ -106,11 +96,34 @@ extension JellyfinSyncPlayService {
             unresolvedJoins[epoch] = nil
             throw SyncPlayError.joinRejected(groupId: id, reason: refusal.reason)
         }
-        if provisionalEpoch == nil, let current = _currentGroup, Self.isSameGroup(current.id, id) {
+        if isConfirmed {
             unresolvedJoins[epoch] = nil
         } else {
             unresolvedJoins[epoch]?.expiry = .now + joinResolutionTimeout
         }
+    }
+
+    /// Publishes the group of a join the server just accepted as provisional, which
+    /// starts its confirmation timeout. From here on every join ends: confirmed,
+    /// refused, superseded or timed out.
+    private func beginAwaitingConfirmation(of id: String, epoch: UInt64) {
+        // No longer tracked: its `GroupJoined`, or that of a newer join, overtook the
+        // response. One that answers an older join leaves this one unresolved.
+        guard let join = unresolvedJoins[epoch] else { return }
+        if join.refusal != nil {
+            // About to be thrown. A group still provisional from an earlier join
+            // stays, with its own deadline.
+            if provisionalEpoch != nil { provisionalEpoch = epoch }
+            return
+        }
+        let ours = [_currentGroup, confirmedGroupBehindProvisional].compactMap(\.self)
+            .first { Self.isSameGroup($0.id, id) }
+        // Rejoining a group does not put a confirmed membership in doubt.
+        if provisionalEpoch == nil, ours != nil { return }
+        let listed = lastListedGroups.first { Self.isSameGroup($0.id, id) }
+        publishProvisional(
+            ours ?? listed ?? SyncPlayGroupInfoDTO.placeholder(id: id), epoch: epoch,
+            deadline: .now + joinConfirmationTimeout)
     }
 
     /// Handles a frame that refuses a join. `scope` is the group it names, if any;
@@ -125,9 +138,11 @@ extension JellyfinSyncPlayService {
         let scope = Self.refusalScope(scope)
         let refusedId: String
         let isReported: Bool
+        var isTimedOut = false
         if let (epoch, join) = joinRefused(scope: scope) {
             refusedId = join.groupId
-            isReported = join.expiry != nil
+            isTimedOut = join.isTimedOut
+            isReported = isTimedOut || join.expiry != nil
             if isReported {
                 unresolvedJoins[epoch] = nil
             } else {
@@ -143,7 +158,7 @@ extension JellyfinSyncPlayService {
             return false
         }
 
-        if isReported {
+        if isReported, !isTimedOut {
             eventContinuation.yield(.joinRejected(groupId: refusedId, reason: reason))
         }
         guard let current = _currentGroup else { return isReported }
@@ -178,15 +193,20 @@ extension JellyfinSyncPlayService {
     }
 
     /// Ends the provisional state of the current group once the server sends
-    /// something that only its members receive. That also resolves a join which has
-    /// returned; for one in flight it may be about an earlier membership.
+    /// something that only its members receive. That also resolves the join behind it
+    /// and any that has returned; for one the server has not accepted yet it may be
+    /// about an earlier membership.
     func confirmProvisionalGroup(scope: String?) {
         guard let scope, !scope.isEmpty else { return }
-        unresolvedJoins = unresolvedJoins.filter {
-            $0.value.expiry == nil || !Self.isSameGroup($0.value.groupId, scope)
+        unresolvedJoins = unresolvedJoins.filter { epoch, join in
+            !Self.isSameGroup(join.groupId, scope)
+                || (join.expiry == nil && epoch != provisionalEpoch)
         }
-        guard let current = _currentGroup, Self.isSameGroup(scope, current.id) else { return }
+        guard provisionalEpoch != nil, let current = _currentGroup,
+            Self.isSameGroup(scope, current.id)
+        else { return }
         provisionalEpoch = nil
+        eventContinuation.yield(.groupChanged(current))
     }
 
     // MARK: - Helpers
@@ -216,23 +236,23 @@ extension JellyfinSyncPlayService {
         // ordering trap (`prepareSocket` closes it for certain). A poll must not
         // cut a pending backoff short, though.
         ensureSocketConnected(cancelPendingReconnect: false)
-        return try await http.send(SyncPlayListRequest()).map { $0.toDomain() }
+        let groups = try await http.send(SyncPlayListRequest()).map { $0.toDomain() }
+        lastListedGroups = groups
+        return groups
     }
 
-    /// A list requested after the join can describe the group, or show that it
-    /// is gone. It is public, so it cannot tell whether we are a member.
-    private func updateProvisionalGroup(from groups: [SyncPlayGroup], epoch: UInt64) {
-        guard let current = _currentGroup else { return }
-        if let group = groups.first(where: { Self.isSameGroup($0.id, current.id) }) {
-            guard group != current else { return }
-            publishProvisional(group, epoch: epoch)
-        } else {
-            dropProvisionalGroup()
-        }
+    /// A list requested after the join can describe the group. It cannot tell
+    /// whether we are a member, so one without the group leaves the join to its
+    /// deadline: ending it here would do so without saying why.
+    private func describeProvisionalGroup(from groups: [SyncPlayGroup], epoch: UInt64) {
+        guard let current = _currentGroup, let confirmationDeadline,
+            let group = groups.first(where: { Self.isSameGroup($0.id, current.id) })
+        else { return }
+        publishProvisional(group, epoch: epoch, deadline: confirmationDeadline)
     }
 
     /// Returns to the confirmed membership behind the provisional group, if any.
-    private func dropProvisionalGroup() {
+    func dropProvisionalGroup() {
         if let confirmed = confirmedGroupBehindProvisional {
             publish(confirmed)
             return
@@ -242,23 +262,31 @@ extension JellyfinSyncPlayService {
         eventContinuation.yield(.disconnected)
     }
 
-    /// Call when the server says that the membership in `scope` ended.
+    /// Call when the server says that the membership in `scope` ended. If that was
+    /// the confirmed one, a pending join is all that is left.
     func forgetConfirmedGroupBehindProvisional(scope: String?) {
         guard let scope, let confirmed = confirmedGroupBehindProvisional,
             Self.isSameGroup(scope, confirmed.id)
         else { return }
         confirmedGroupBehindProvisional = nil
+        eventContinuation.yield(.disconnected)
+        if let pending = _currentGroup { eventContinuation.yield(.groupJoining(pending)) }
     }
 
     /// Publishes a group the server has not confirmed, keeping the last confirmed
-    /// membership to return to.
-    private func publishProvisional(_ group: SyncPlayGroup, epoch: UInt64) {
+    /// membership to return to. Silent if it already is what was last published.
+    private func publishProvisional(
+        _ group: SyncPlayGroup, epoch: UInt64, deadline: ContinuousClock.Instant
+    ) {
+        let isNews = provisionalEpoch == nil || _currentGroup != group
         let confirmed =
             provisionalEpoch == nil ? _currentGroup : confirmedGroupBehindProvisional
-        publish(group)
-        // Afterwards, because publishing resets both.
+        _currentGroup = group
+        // Afterwards, because a new group resets them.
         provisionalEpoch = epoch
         confirmedGroupBehindProvisional = confirmed
+        confirmationDeadline = deadline
+        if isNews { eventContinuation.yield(.groupJoining(group)) }
     }
 
     private func publish(_ group: SyncPlayGroup) {
@@ -266,7 +294,7 @@ extension JellyfinSyncPlayService {
         eventContinuation.yield(.groupChanged(group))
     }
 
-    private static func isSameGroup(_ lhs: String, _ rhs: String) -> Bool {
+    static func isSameGroup(_ lhs: String, _ rhs: String) -> Bool {
         normalizedId(lhs) == normalizedId(rhs)
     }
 }
