@@ -82,15 +82,17 @@ struct JellyfinSnapshotRequest: Sendable {
             (data, response) = try await session.data(for: request)
         } catch {
             if Task.isCancelled { throw CancellationError() }
-            throw JellyfinAPIError.transport(underlying: error.localizedDescription)
+            throw JellyfinAPIError.transport(underlying: AppLogger.errorKind(error))
         }
         guard let http = response as? HTTPURLResponse else {
             throw JellyfinAPIError.invalidResponse
         }
         guard (200..<300).contains(http.statusCode) else {
             if (300..<400).contains(http.statusCode) {
-                throw JellyfinAPIError.transport(
-                    underlying: "Redirected outside the server address; enter the canonical URL")
+                // Not a transport failure: retrying gets the same redirect.
+                throw JellyfinAPIError.server(
+                    status: http.statusCode,
+                    body: "Redirected outside the server address; enter the canonical URL")
             }
             throw JellyfinAPIError.fromStatus(
                 http.statusCode, body: String(data: data.prefix(400), encoding: .utf8))

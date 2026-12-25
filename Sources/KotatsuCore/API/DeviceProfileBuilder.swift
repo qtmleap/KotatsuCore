@@ -21,12 +21,12 @@ import CoreMedia
 ///   to 4K HEVC Main10 is safe.
 ///
 /// * `.iPad` / `.iPhone` always decode HEVC in silicon. The deployment target
-///   is iOS 26, which no A8/A9/A10 device can run, so there is no Apple-TV-HD
-///   shaped trap on this side — every iOS device that can install the app has
-///   a hardware HEVC decoder. Letting them fall through to `.unknown` instead
-///   is a silent regression rather than a visible one: playback still works,
-///   but the server burns CPU on a pointless H.264 transcode and caps the
-///   result at 1080p / 20 Mbps.
+///   is iOS 17, whose oldest hardware is the A10 iPad (iPad 6th/7th gen) and
+///   the A12 iPhone (XS/XR). Every chip from the A9 on has a hardware HEVC
+///   decoder, so there is no Apple-TV-HD shaped trap on this side. Letting
+///   them fall through to `.unknown` instead is a silent regression rather
+///   than a visible one: playback still works, but the server burns CPU on a
+///   pointless H.264 transcode and caps the result at 1080p / 20 Mbps.
 ///
 /// * `.simulator` and `.unknown` fall through the same "assume the worst"
 ///   path as the A8 to avoid surprises. Simulators cannot decode HEVC via
@@ -34,8 +34,8 @@ import CoreMedia
 public enum DeviceGeneration: Sendable, Equatable {
     case appleTVHD          // AppleTV5,3 – A8
     case appleTV4K          // AppleTV6,2, AppleTV11,1 and newer
-    case iPad               // iPadN,X running iOS 26 — A12 or newer
-    case iPhone             // iPhoneN,X running iOS 26 — A13 or newer
+    case iPad               // iPadN,X running iPadOS 17 — A10 or newer
+    case iPhone             // iPhoneN,X running iOS 17 — A12 or newer
     case simulator
     case unknown(String)
 
@@ -138,7 +138,7 @@ public enum DeviceGenerationDetector {
             if let n = Int(major), n >= 6 { return .appleTV4K }
         }
         // iOS hardware. No generation gate is needed the way it is on Apple TV:
-        // the iOS 26 deployment target already excludes every model that lacks
+        // the iOS 17 deployment target already excludes every model that lacks
         // a hardware HEVC decoder, so anything reaching this line can decode it.
         // `hardwareSupportsHEVC()` still has the final say in `advertisesHEVC`.
         if identifier.hasPrefix("iPad") { return .iPad }

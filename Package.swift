@@ -5,8 +5,8 @@ import PackageDescription
 let package = Package(
     name: "KotatsuCore",
     platforms: [
-        .tvOS(.v26),
-        .iOS(.v26),
+        .tvOS(.v17),
+        .iOS(.v17),
         .macOS(.v14),
     ],
     products: [

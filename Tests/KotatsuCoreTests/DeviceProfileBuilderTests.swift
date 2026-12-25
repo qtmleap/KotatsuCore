@@ -34,7 +34,8 @@ final class DeviceProfileBuilderTests: XCTestCase {
     /// capped the result at 1080p / 20 Mbps. Assert the shape of the bug, not
     /// only the fix, so a future `detect` rewrite cannot quietly restore it.
     func testIOSIdentifiersDoNotFallThroughToUnknown() {
-        for identifier in ["iPad14,3", "iPhone17,1"] {
+        // iPad7,5 (A10) and iPhone11,8 (A12) are the oldest hardware iOS 17 admits.
+        for identifier in ["iPad7,5", "iPad14,3", "iPhone11,8", "iPhone17,1"] {
             let generation = DeviceGenerationDetector.detect(identifier: identifier)
             if case .unknown = generation {
                 XCTFail("\(identifier) fell through to .unknown — HEVC would be disabled")

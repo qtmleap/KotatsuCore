@@ -331,8 +331,9 @@ public actor JellyfinSyncPlayService: SyncPlayService {
         // the server drops us from group broadcasts is visible in the log
         // rather than silent. Capped at 300 chars so a big PlayQueue payload
         // doesn't drown the file.
-        let preview = String(data: data.prefix(300), encoding: .utf8) ?? "<binary>"
-        AppLogger.debug("SyncPlay WS raw ← \(preview)")
+        let raw =
+            String(data: data, encoding: .utf8).map { AppLogger.redactedText($0) } ?? "<binary>"
+        AppLogger.debug("SyncPlay WS raw ← \(raw.prefix(300))")
         do {
             // First peek at MessageType to pick the right typed decoder —
             // decoding the whole polymorphic envelope in one pass would

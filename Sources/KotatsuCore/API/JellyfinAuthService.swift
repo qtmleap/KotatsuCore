@@ -68,7 +68,7 @@ public actor JellyfinAuthService: AuthService {
         do {
             return try JellyfinJSON.decoder.decode(T.self, from: data)
         } catch {
-            throw JellyfinAPIError.decoding(underlying: String(describing: error))
+            throw JellyfinAPIError.decoding(underlying: AppLogger.errorKind(error))
         }
     }
 
@@ -110,25 +110,38 @@ public actor JellyfinAuthService: AuthService {
         return result.toDomain()
     }
 
+    /// Throws a `JellyfinAPIError` when the poll or the token exchange fails;
+    /// callers retry only while its `isTransient` is true.
     public func pollQuickConnect(
         server: Server, session: QuickConnectSession
     ) async throws
         -> QuickConnectStatus
     {
-        let poll: QuickConnectResultDTO = try await anonymous(
-            "GET", server: server, path: "/QuickConnect/Connect",
-            query: [URLQueryItem(name: "Secret", value: session.secret)],
-            as: QuickConnectResultDTO.self)
-        if session.expiresAt < Date() {
+        try Task.checkCancellation()
+        guard Date() < session.expiresAt else { return .expired }
+        let poll: QuickConnectResultDTO
+        do {
+            poll = try await anonymous(
+                "GET", server: server, path: "/QuickConnect/Connect",
+                query: [URLQueryItem(name: "Secret", value: session.secret)],
+                as: QuickConnectResultDTO.self)
+        } catch JellyfinAPIError.notFound {
+            // Jellyfin answers 404 once it no longer knows the secret.
             return .expired
         }
         guard poll.authenticated == true else { return .pending }
         // Exchange the secret for a real access token.
         let body = try JellyfinJSON.encoder.encode(
             AuthenticateWithQuickConnectRequest.Body(secret: session.secret))
-        let auth: AuthenticationResultDTO = try await anonymous(
-            "POST", server: server, path: "/Users/AuthenticateWithQuickConnect", body: body,
-            as: AuthenticationResultDTO.self)
+        let auth: AuthenticationResultDTO
+        do {
+            auth = try await anonymous(
+                "POST", server: server, path: "/Users/AuthenticateWithQuickConnect", body: body,
+                as: AuthenticationResultDTO.self)
+        } catch JellyfinAPIError.notFound {
+            // The secret expired between the approval and the exchange.
+            return .expired
+        }
         guard let userDTO = auth.user else {
             throw JellyfinAPIError.missingField("User")
         }
@@ -195,7 +208,8 @@ public actor JellyfinAuthService: AuthService {
                 await self?.applyRefreshedProfile(
                     dto, for: user, token: token, generation: generation)
             } catch {
-                AppLogger.warning("Failed to refresh user profile: \(error)")
+                AppLogger.warning(
+                    "Failed to refresh user profile: \(AppLogger.errorKind(error))")
             }
         }
     }
@@ -266,7 +280,7 @@ public actor JellyfinAuthService: AuthService {
         do {
             dtos = try JellyfinJSON.decoder.decode([UserDTO].self, from: data)
         } catch {
-            throw JellyfinAPIError.decoding(underlying: String(describing: error))
+            throw JellyfinAPIError.decoding(underlying: AppLogger.errorKind(error))
         }
         return dtos.map { $0.toDomain(server: server) }
     }

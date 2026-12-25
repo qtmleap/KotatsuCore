@@ -357,44 +357,42 @@ public final class JellyfinHTTPClient: @unchecked Sendable {
     }
 
     private func performRaw(_ urlRequest: URLRequest) async throws -> Data {
+        try Task.checkCancellation()
         let method = urlRequest.httpMethod ?? "?"
-        let url = urlRequest.url?.absoluteString ?? "<no-url>"
+        let url = urlRequest.url.map(AppLogger.redactedURL) ?? "<no-url>"
+        // Warnings and errors persist in release logs: only the path, the
+        // status and an error kind go there, never the body.
+        let endpoint = AppLogger.endpoint(urlRequest.url)
         AppLogger.debug("→ \(method) \(url)")
         let scope = ServerScope(url: state.credentials.server.url)
-        return try await withCheckedThrowingContinuation { [session] continuation in
-            session.request(urlRequest)
-                .redirect(
-                    using: Redirector(
-                        behavior: .modify { _, newRequest, _ in
-                            // Never forward the token outside the server's scope.
-                            guard let scope, scope.contains(newRequest.url) else { return nil }
-                            return newRequest
-                        })
-                )
-                .validate(statusCode: 200..<300)
-                .responseData(queue: .global(qos: .userInitiated)) { response in
-                    switch response.result {
-                    case .success(let data):
-                        let status = response.response?.statusCode ?? 0
-                        AppLogger.debug("← \(status) \(method) \(url) (\(data.count) bytes)")
-                        continuation.resume(returning: data)
-                    case .failure(let error):
-                        let status = response.response?.statusCode ?? 0
-                        let body = response.data.flatMap { String(data: $0, encoding: .utf8) }
-                        let bodyExcerpt = body.map { String($0.prefix(400)) } ?? "<no-body>"
-                        if status >= 400 {
-                            AppLogger.warning("← \(status) \(method) \(url) body=\(bodyExcerpt)")
-                            continuation.resume(
-                                throwing: JellyfinAPIError.fromStatus(status, body: body))
-                        } else {
-                            AppLogger.error(
-                                "✕ \(method) \(url) transport=\(error.localizedDescription)")
-                            continuation.resume(
-                                throwing: JellyfinAPIError.transport(
-                                    underlying: error.localizedDescription))
-                        }
-                    }
-                }
+        let response = await session.request(urlRequest)
+            .redirect(
+                using: Redirector(
+                    behavior: .modify { _, newRequest, _ in
+                        // Never forward the token outside the server's scope.
+                        guard let scope, scope.contains(newRequest.url) else { return nil }
+                        return newRequest
+                    })
+            )
+            .validate(statusCode: 200..<300)
+            // Cancelling the awaiting Task also cancels the underlying request.
+            .serializingData(automaticallyCancelling: true)
+            .response
+        let status = response.response?.statusCode ?? 0
+        switch response.result {
+        case .success(let data):
+            AppLogger.debug("← \(status) \(method) \(url) (\(data.count) bytes)")
+            return data
+        case .failure(let error):
+            if Task.isCancelled || error.isExplicitlyCancelledError { throw CancellationError() }
+            if status >= 400 {
+                let body = response.data.flatMap { String(data: $0, encoding: .utf8) }
+                AppLogger.warning("← \(status) \(method) \(endpoint)")
+                throw JellyfinAPIError.fromStatus(status, body: body)
+            }
+            let reason = AppLogger.errorKind(error)
+            AppLogger.error("✕ \(method) \(endpoint) transport=\(reason)")
+            throw JellyfinAPIError.transport(underlying: reason)
         }
     }
 
@@ -413,9 +411,9 @@ public final class JellyfinHTTPClient: @unchecked Sendable {
         do {
             return try decoder.decode(T.self, from: data)
         } catch {
-            AppLogger.error(
-                "Decoding failed for \(String(describing: T.self)): \(String(describing: error))")
-            throw JellyfinAPIError.decoding(underlying: String(describing: error))
+            let reason = AppLogger.errorKind(error)
+            AppLogger.error("Decoding failed for \(String(describing: T.self)): \(reason)")
+            throw JellyfinAPIError.decoding(underlying: reason)
         }
     }
 
@@ -448,7 +446,7 @@ public final class JellyfinHTTPClient: @unchecked Sendable {
                     } catch {
                         continuation.resume(
                             throwing: JellyfinAPIError.decoding(
-                                underlying: String(describing: error)))
+                                underlying: AppLogger.errorKind(error)))
                     }
                 case .failure(let error):
                     let status = response.response?.statusCode ?? 0
@@ -459,7 +457,7 @@ public final class JellyfinHTTPClient: @unchecked Sendable {
                     } else {
                         continuation.resume(
                             throwing: JellyfinAPIError.transport(
-                                underlying: error.localizedDescription))
+                                underlying: AppLogger.errorKind(error)))
                     }
                 }
             }
