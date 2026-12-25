@@ -120,7 +120,7 @@ public actor MockSystemService: SystemService {
                 remoteEndpoint: "192.168.1.40",
                 lastActivityDate: Date(),
                 nowPlaying: nil
-            )
+            ),
         ]
     }
 }

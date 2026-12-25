@@ -10,8 +10,12 @@ public protocol PlaybackService: Sendable {
         subtitleTrackId: Int?,
         startPositionSeconds: TimeInterval
     ) async throws -> PlaybackSession
+    /// Resolves a stream for a specific engine. The default forwards to
+    /// `requestPlayback` and has to drop `engine`, so check `session.engine`.
+    func resolvePlayback(_ request: PlaybackRequest) async throws -> PlaybackSession
     func reportStarted(session: PlaybackSession) async
-    func reportProgress(session: PlaybackSession, positionSeconds: TimeInterval, isPaused: Bool) async
+    func reportProgress(
+        session: PlaybackSession, positionSeconds: TimeInterval, isPaused: Bool) async
     func reportStopped(session: PlaybackSession, positionSeconds: TimeInterval) async
     /// `failed` marks a session that ended without usable playback, so the
     /// server does not treat `positionSeconds` as watched progress.
@@ -23,18 +27,35 @@ public protocol PlaybackService: Sendable {
     func reportStopped(session: PlaybackSession, positionSeconds: TimeInterval, failed: Bool) async
 }
 
-public extension PlaybackService {
+extension PlaybackService {
     /// Convenience overload for callers that always start from the beginning
     /// (matches the pre-resume signature).
-    func requestPlayback(itemId: String, audioTrackId: Int?, subtitleTrackId: Int?) async throws -> PlaybackSession {
-        try await requestPlayback(itemId: itemId, audioTrackId: audioTrackId, subtitleTrackId: subtitleTrackId, startPositionSeconds: 0)
+    public func requestPlayback(
+        itemId: String, audioTrackId: Int?, subtitleTrackId: Int?
+    ) async throws -> PlaybackSession {
+        try await requestPlayback(
+            itemId: itemId, audioTrackId: audioTrackId, subtitleTrackId: subtitleTrackId,
+            startPositionSeconds: 0)
     }
 
-    func reportStopped(session: PlaybackSession, positionSeconds: TimeInterval) async {
+    public func reportStopped(session: PlaybackSession, positionSeconds: TimeInterval) async {
         await reportStopped(session: session, positionSeconds: positionSeconds, failed: false)
     }
 
-    func reportStopped(session: PlaybackSession, positionSeconds: TimeInterval, failed: Bool) async {
+    public func reportStopped(
+        session: PlaybackSession, positionSeconds: TimeInterval, failed: Bool
+    ) async {
         await reportStopped(session: session, positionSeconds: positionSeconds)
+    }
+}
+
+extension PlaybackService {
+    public func resolvePlayback(_ request: PlaybackRequest) async throws -> PlaybackSession {
+        try await requestPlayback(
+            itemId: request.itemId,
+            audioTrackId: request.audioTrackId,
+            subtitleTrackId: request.subtitleTrackId,
+            startPositionSeconds: request.startPositionSeconds
+        )
     }
 }

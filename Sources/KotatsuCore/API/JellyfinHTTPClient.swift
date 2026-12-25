@@ -32,8 +32,10 @@ public final class JellyfinHTTPClient: @unchecked Sendable {
         self.state = state
         let config = URLSessionConfiguration.af.default
         config.timeoutIntervalForRequest = 30
-        config.timeoutIntervalForResource = 300
-        config.waitsForConnectivity = true
+        // Fail fast: waiting for connectivity turns "offline" into an endless
+        // spinner instead of an error the UI can offer to retry.
+        config.timeoutIntervalForResource = 60
+        config.waitsForConnectivity = false
         // Sized so a full home refresh (shelves + a couple of series detail
         // fetches) fits comfortably. Serves as a safety net for the ~120s
         // Cloudflare read timeout: subsequent same-URL fetches can fall
@@ -55,6 +57,9 @@ public final class JellyfinHTTPClient: @unchecked Sendable {
             cachedResponseHandler: ResponseCacher.cache
         )
     }
+
+    /// The configuration requests really run with (a copy).
+    var sessionConfiguration: URLSessionConfiguration { session.session.configuration }
 
     // MARK: - Credentials
 

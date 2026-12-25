@@ -191,7 +191,9 @@ struct ActiveSessionDTO: Codable, Sendable {
     func toDomain() -> ActiveSession {
         let nowPlaying: SessionNowPlaying? = {
             guard let item = nowPlayingItem, let state = playState else { return nil }
-            let method = SessionNowPlaying.PlayMethod(rawValue: state.playMethod ?? "DirectPlay") ?? .directPlay
+            let method =
+                SessionNowPlaying.PlayMethod(rawValue: state.playMethod ?? "DirectPlay")
+                ?? .directPlay
             let runtime = item.runTimeTicks.map { Double($0) / 10_000_000 }
             let position = state.positionTicks.map { Double($0) / 10_000_000 }
             return SessionNowPlaying(

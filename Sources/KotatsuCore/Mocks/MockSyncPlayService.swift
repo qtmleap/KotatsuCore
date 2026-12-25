@@ -6,9 +6,9 @@ public actor MockSyncPlayService: SyncPlayService {
     public nonisolated let events: AsyncStream<SyncPlayEvent>
 
     public init() {
-        var continuation: AsyncStream<SyncPlayEvent>.Continuation!
-        self.events = AsyncStream { continuation = $0 }
-        self.eventContinuation = continuation
+        let stream = AsyncStream.makeStream(of: SyncPlayEvent.self)
+        self.events = stream.stream
+        self.eventContinuation = stream.continuation
     }
 
     public var currentGroup: SyncPlayGroup? { _currentGroup }
@@ -57,19 +57,24 @@ public actor MockSyncPlayService: SyncPlayService {
 
     public func setNewQueue(itemIds: [String], startPositionSeconds: TimeInterval) async throws {
         guard let itemId = itemIds.first else { return }
-        eventContinuation.yield(.queueUpdated(
-            itemId: itemId,
-            playlistItemId: "mock-plitem-\(UUID().uuidString.prefix(8))",
-            startPositionSeconds: startPositionSeconds,
-            isPlaying: false
-        ))
+        eventContinuation.yield(
+            .queueUpdated(
+                itemId: itemId,
+                playlistItemId: "mock-plitem-\(UUID().uuidString.prefix(8))",
+                startPositionSeconds: startPositionSeconds,
+                isPlaying: false
+            ))
     }
 
-    public func notifyReady(positionSeconds: TimeInterval, isPlaying: Bool, playlistItemId: String?) async {
+    public func notifyReady(
+        positionSeconds: TimeInterval, isPlaying: Bool, playlistItemId: String?
+    ) async {
         // No-op: the mock doesn't model the server-side ready gate.
     }
 
-    public func notifyBuffering(positionSeconds: TimeInterval, isPlaying: Bool, playlistItemId: String?) async {
+    public func notifyBuffering(
+        positionSeconds: TimeInterval, isPlaying: Bool, playlistItemId: String?
+    ) async {
         // No-op.
     }
 

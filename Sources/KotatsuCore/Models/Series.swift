@@ -8,7 +8,10 @@ public struct Season: Sendable, Codable, Identifiable, Hashable {
     public let episodeCount: Int
     public let posterURL: URL?
 
-    public init(id: String, seriesId: String, number: Int, name: String, episodeCount: Int, posterURL: URL? = nil) {
+    public init(
+        id: String, seriesId: String, number: Int, name: String, episodeCount: Int,
+        posterURL: URL? = nil
+    ) {
         self.id = id
         self.seriesId = seriesId
         self.number = number

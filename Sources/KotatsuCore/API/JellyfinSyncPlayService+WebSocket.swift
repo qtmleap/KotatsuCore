@@ -157,6 +157,7 @@ extension JellyfinSyncPlayService {
             if Task.isCancelled { return }
             do {
                 try await sendKeepAlive(task)
+                if _currentGroup != nil { scheduleClockSync() }
             } catch {
                 let nsError = error as NSError
                 AppLogger.warning(

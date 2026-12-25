@@ -16,22 +16,22 @@ public enum MediaSource: String, Sendable, Codable, CaseIterable, Hashable {
     /// Human-readable label shown on the filter chip and item detail.
     public var displayName: String {
         switch self {
-        case .primeVideo:  return "Prime Video"
-        case .bluRay:      return "Blu-ray"
-        case .abema:       return "Abema"
+        case .primeVideo: return "Prime Video"
+        case .bluRay: return "Blu-ray"
+        case .abema: return "Abema"
         case .crunchyroll: return "Crunchyroll"
-        case .hulu:        return "Hulu"
+        case .hulu: return "Hulu"
         }
     }
 
     /// Two-letter marker embedded in filenames.
     public var code: String {
         switch self {
-        case .primeVideo:  return "AP"
-        case .bluRay:      return "BD"
-        case .abema:       return "AB"
+        case .primeVideo: return "AP"
+        case .bluRay: return "BD"
+        case .abema: return "AB"
         case .crunchyroll: return "CR"
-        case .hulu:        return "HL"
+        case .hulu: return "HL"
         }
     }
 

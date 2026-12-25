@@ -65,7 +65,8 @@ extension AppLogger {
 
     /// Query parameters whose names contain percent-encoding (e.g. `?%61pi_key=SAMPLE`).
     private static let encodedQueryParamRegex = try? NSRegularExpression(
-        pattern: #"(?i)([?&]|\#(percent)3F|\#(percent)26)([^=&\s"'<>#]*%[0-9A-F]{2}[^=&\s"'<>#]*)(=|\#(percent)3D)([^&\s"'<>#]+)"#
+        pattern:
+            #"(?i)([?&]|\#(percent)3F|\#(percent)26)([^=&\s"'<>#]*%[0-9A-F]{2}[^=&\s"'<>#]*)(=|\#(percent)3D)([^&\s"'<>#]+)"#
     )
 
     /// `Bearer x` / `Basic x` without the header name in front of it.

@@ -43,7 +43,12 @@ public struct MediaSourceDTO: Codable, Sendable, Hashable {
         (mediaStreams ?? []).filter { $0.type?.lowercased() == "subtitle" }
     }
 
-    public func toDomain() -> MediaSourceInfo {
+    /// Without a server, external subtitle URLs cannot be resolved and stay nil.
+    public func toDomain() -> MediaSourceInfo { makeDomain(server: nil) }
+
+    public func toDomain(server: Server) -> MediaSourceInfo { makeDomain(server: server) }
+
+    private func makeDomain(server: Server?) -> MediaSourceInfo {
         let video = videoStream
         return MediaSourceInfo(
             id: id,
@@ -54,7 +59,7 @@ public struct MediaSourceDTO: Codable, Sendable, Hashable {
             height: video?.height,
             videoBitrate: video?.bitRate ?? bitrate,
             audioTracks: audioStreams.map { $0.toAudio() },
-            subtitleTracks: subtitleStreams.map { $0.toSubtitle() },
+            subtitleTracks: subtitleStreams.map { $0.makeSubtitle(server: server) },
             videoRange: video?.videoRange,
             videoRangeType: video?.videoRangeType,
             bitDepth: video?.bitDepth,
@@ -83,6 +88,9 @@ public struct MediaStreamDTO: Codable, Sendable, Hashable {
     public let isForced: Bool?
     public let isExternal: Bool?
     public let isTextSubtitleStream: Bool?
+    /// Set by PlaybackInfo for externally delivered subtitles; normally
+    /// server-relative, without the server's base path.
+    public let deliveryUrl: String?
 
     // Colour / HDR / bit-depth. `videoRangeType` is the canonical HDR marker
     // Jellyfin computes server-side ("SDR" / "HDR10" / "HLG" / "DOVI" / …).
@@ -121,6 +129,7 @@ public struct MediaStreamDTO: Codable, Sendable, Hashable {
         case isForced = "IsForced"
         case isExternal = "IsExternal"
         case isTextSubtitleStream = "IsTextSubtitleStream"
+        case deliveryUrl = "DeliveryUrl"
         case colorRange = "ColorRange"
         case colorSpace = "ColorSpace"
         case colorTransfer = "ColorTransfer"
@@ -141,18 +150,28 @@ public struct MediaStreamDTO: Codable, Sendable, Hashable {
             codec: codec,
             channels: channels,
             displayTitle: displayTitle ?? title ?? (codec ?? "Audio"),
-            spatialFormat: (audioSpatialFormat?.lowercased() == "none" ? nil : audioSpatialFormat)
+            spatialFormat: (audioSpatialFormat?.lowercased() == "none" ? nil : audioSpatialFormat),
+            isDefault: isDefault ?? false
         )
     }
 
-    func toSubtitle() -> SubtitleTrackDescriptor {
+    func toSubtitle() -> SubtitleTrackDescriptor { makeSubtitle(server: nil) }
+
+    func toSubtitle(server: Server) -> SubtitleTrackDescriptor { makeSubtitle(server: server) }
+
+    fileprivate func makeSubtitle(server: Server?) -> SubtitleTrackDescriptor {
         SubtitleTrackDescriptor(
             id: index ?? 0,
             language: language,
             codec: codec,
             isForced: isForced ?? false,
             isImageBased: !(isTextSubtitleStream ?? true),
-            displayTitle: displayTitle ?? title ?? language ?? (codec ?? "Subtitle")
+            displayTitle: displayTitle ?? title ?? language ?? (codec ?? "Subtitle"),
+            isDefault: isDefault ?? false,
+            deliveryURL: server.flatMap { server in
+                guard let deliveryUrl, !deliveryUrl.isEmpty else { return nil }
+                return try? ServerRelativeURL.resolve(deliveryUrl, against: server.url)
+            }
         )
     }
 }

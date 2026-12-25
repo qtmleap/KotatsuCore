@@ -26,10 +26,20 @@ public protocol SyncPlayService: Sendable {
 
     /// Report that the local player has stalled and needs to rebuffer.
     /// Server transitions the group to Waiting so no one drifts ahead.
-    func notifyBuffering(positionSeconds: TimeInterval, isPlaying: Bool, playlistItemId: String?) async
+    func notifyBuffering(
+        positionSeconds: TimeInterval, isPlaying: Bool, playlistItemId: String?) async
 
     /// Tell the group to stop playback entirely.
     func stopGroup() async
+
+    /// Server time minus local time in seconds; 0 until it has been measured.
+    /// Subtract it from a command's `when` to get the local time to act at.
+    var clockOffsetSeconds: TimeInterval { get async }
+
+    /// Measures the server clock once and returns the best recent estimate, or
+    /// nil if the measurement failed. Group membership keeps it fresh already.
+    @discardableResult
+    func refreshClockSync() async -> SyncPlayTimeSync?
 
     /// Drop the event transport and any pending reconnect without leaving the
     /// group. The next group request opens it again.
@@ -42,6 +52,9 @@ public protocol SyncPlayService: Sendable {
 }
 
 extension SyncPlayService {
+    public var clockOffsetSeconds: TimeInterval { get async { 0 } }
+    @discardableResult
+    public func refreshClockSync() async -> SyncPlayTimeSync? { nil }
     public func disconnect() async {}
     public func shutdown() async {}
 }

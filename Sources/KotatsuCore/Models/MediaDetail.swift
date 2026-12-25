@@ -112,6 +112,8 @@ public struct AudioTrackDescriptor: Sendable, Codable, Identifiable, Hashable {
     /// Spatial audio marker from Jellyfin. `nil` when the stream is plain
     /// stereo/5.1/etc.; non-nil values are `"DolbyAtmos"`, `"DTSX"`, etc.
     public let spatialFormat: String?
+    /// The container's default-track flag.
+    public let isDefault: Bool
 
     public init(
         id: Int,
@@ -119,7 +121,8 @@ public struct AudioTrackDescriptor: Sendable, Codable, Identifiable, Hashable {
         codec: String? = nil,
         channels: Int? = nil,
         displayTitle: String,
-        spatialFormat: String? = nil
+        spatialFormat: String? = nil,
+        isDefault: Bool = false
     ) {
         self.id = id
         self.language = language
@@ -127,6 +130,21 @@ public struct AudioTrackDescriptor: Sendable, Codable, Identifiable, Hashable {
         self.channels = channels
         self.displayTitle = displayTitle
         self.spatialFormat = spatialFormat
+        self.isDefault = isDefault
+    }
+
+    /// Accepts tracks encoded before `isDefault` existed.
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try c.decode(Int.self, forKey: .id),
+            language: try c.decodeIfPresent(String.self, forKey: .language),
+            codec: try c.decodeIfPresent(String.self, forKey: .codec),
+            channels: try c.decodeIfPresent(Int.self, forKey: .channels),
+            displayTitle: try c.decode(String.self, forKey: .displayTitle),
+            spatialFormat: try c.decodeIfPresent(String.self, forKey: .spatialFormat),
+            isDefault: try c.decodeIfPresent(Bool.self, forKey: .isDefault) ?? false
+        )
     }
 }
 
@@ -137,13 +155,45 @@ public struct SubtitleTrackDescriptor: Sendable, Codable, Identifiable, Hashable
     public let isForced: Bool
     public let isImageBased: Bool
     public let displayTitle: String
+    /// The container's default-track flag.
+    public let isDefault: Bool
+    /// Where to load the track from when the server delivers it as a separate
+    /// file. Carries the access token in its query, so never log it. Nil for
+    /// tracks embedded in the stream.
+    public let deliveryURL: URL?
 
-    public init(id: Int, language: String? = nil, codec: String? = nil, isForced: Bool = false, isImageBased: Bool = false, displayTitle: String) {
+    public init(
+        id: Int,
+        language: String? = nil,
+        codec: String? = nil,
+        isForced: Bool = false,
+        isImageBased: Bool = false,
+        displayTitle: String,
+        isDefault: Bool = false,
+        deliveryURL: URL? = nil
+    ) {
         self.id = id
         self.language = language
         self.codec = codec
         self.isForced = isForced
         self.isImageBased = isImageBased
         self.displayTitle = displayTitle
+        self.isDefault = isDefault
+        self.deliveryURL = deliveryURL
+    }
+
+    /// Accepts tracks encoded before `isDefault` and `deliveryURL` existed.
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try c.decode(Int.self, forKey: .id),
+            language: try c.decodeIfPresent(String.self, forKey: .language),
+            codec: try c.decodeIfPresent(String.self, forKey: .codec),
+            isForced: try c.decode(Bool.self, forKey: .isForced),
+            isImageBased: try c.decode(Bool.self, forKey: .isImageBased),
+            displayTitle: try c.decode(String.self, forKey: .displayTitle),
+            isDefault: try c.decodeIfPresent(Bool.self, forKey: .isDefault) ?? false,
+            deliveryURL: try c.decodeIfPresent(URL.self, forKey: .deliveryURL)
+        )
     }
 }

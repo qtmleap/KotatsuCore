@@ -1,5 +1,5 @@
-import Foundation
 import Alamofire
+import Foundation
 import os
 
 /// Real `PlaybackService`. Wraps the two-phase Jellyfin playback flow:
@@ -26,7 +26,10 @@ public struct JellyfinPlaybackService: PlaybackService {
     private let deviceProfileBuilder: DeviceProfileBuilder
     private let logger = Logger(subsystem: "app.jellyfin.tvos", category: "playback")
 
-    public init(http: JellyfinHTTPClient, deviceProfileBuilder: DeviceProfileBuilder = DeviceProfileBuilder()) {
+    public init(
+        http: JellyfinHTTPClient,
+        deviceProfileBuilder: DeviceProfileBuilder = DeviceProfileBuilder()
+    ) {
         self.http = http
         self.deviceProfileBuilder = deviceProfileBuilder
     }
@@ -44,23 +47,38 @@ public struct JellyfinPlaybackService: PlaybackService {
         subtitleTrackId: Int?,
         startPositionSeconds: TimeInterval
     ) async throws -> PlaybackSession {
-        let uid = try userId
-        let profile = deviceProfileBuilder.build()
+        try await resolvePlayback(
+            PlaybackRequest(
+                itemId: itemId,
+                audioTrackId: audioTrackId,
+                subtitleTrackId: subtitleTrackId,
+                startPositionSeconds: startPositionSeconds,
+                engine: .avPlayer
+            ))
+    }
 
-        let response = try await http.send(PlaybackInfoRequest(
-            itemId: itemId,
-            userId: uid,
-            maxStreamingBitrate: deviceProfileBuilder.maxStreamingBitrate,
-            deviceProfile: profile,
-            audioStreamIndex: audioTrackId,
-            subtitleStreamIndex: subtitleTrackId,
-            startPositionTicks: Int64(startPositionSeconds * 10_000_000)
-        ))
+    public func resolvePlayback(_ request: PlaybackRequest) async throws -> PlaybackSession {
+        let uid = try userId
+        let itemId = request.itemId
+        // The same builder must describe the client and judge the answer, or a
+        // source the profile invited would be rejected here.
+        let builder = deviceProfileBuilder.forEngine(request.engine)
+
+        let response = try await http.send(
+            PlaybackInfoRequest(
+                itemId: itemId,
+                userId: uid,
+                maxStreamingBitrate: builder.maxStreamingBitrate,
+                deviceProfile: builder.build(),
+                audioStreamIndex: request.audioTrackId,
+                subtitleStreamIndex: request.subtitleTrackId,
+                startPositionTicks: Int64(request.startPositionSeconds * 10_000_000)
+            ))
 
         guard let sources = response.mediaSources else {
             throw JellyfinAPIError.missingField("MediaSources")
         }
-        let selection = try selectPlayback(from: sources)
+        let selection = try selectPlayback(from: sources, using: builder)
         let source = selection.source
         let playSessionId = response.playSessionId ?? UUID().uuidString
 
@@ -68,7 +86,8 @@ public struct JellyfinPlaybackService: PlaybackService {
         let playMethod: PlaybackPlayMethod
         switch selection.route {
         case .directPlay:
-            streamURL = try directPlayURL(itemId: itemId, sourceId: source.id, playSessionId: playSessionId)
+            streamURL = try directPlayURL(
+                itemId: itemId, sourceId: source.id, playSessionId: playSessionId)
             playMethod = .directPlay
         case .transcode(let transcodingURL):
             streamURL = try composeTranscodeURL(transcodingURL)
@@ -90,17 +109,26 @@ public struct JellyfinPlaybackService: PlaybackService {
             streamURL: streamURL,
             isTranscoded: playMethod == .transcode,
             audioTracks: source.audioStreams.map { $0.toAudio() },
-            subtitleTracks: source.subtitleStreams.map { $0.toSubtitle() },
+            subtitleTracks: source.subtitleStreams.map { $0.toSubtitle(server: http.server) },
             playSessionId: playSessionId,
-            startPositionSeconds: startPositionSeconds,
-            playMethod: playMethod
+            startPositionSeconds: request.startPositionSeconds,
+            playMethod: playMethod,
+            selectedAudioTrackId: request.audioTrackId,
+            selectedSubtitleTrackId: request.subtitleTrackId,
+            engine: request.engine
         )
     }
 
     func selectPlayback(from sources: [MediaSourceDTO]) throws -> Selection {
+        try selectPlayback(from: sources, using: deviceProfileBuilder)
+    }
+
+    func selectPlayback(
+        from sources: [MediaSourceDTO], using builder: DeviceProfileBuilder
+    ) throws -> Selection {
         guard !sources.isEmpty else { throw JellyfinAPIError.missingField("MediaSources") }
         func isCompatible(_ source: MediaSourceDTO) -> Bool {
-            source.container.map(deviceProfileBuilder.supportsDirectPlay(container:)) == true
+            source.container.map(builder.supportsDirectPlay(container:)) == true
         }
         if let source = sources.first(where: {
             $0.supportsDirectPlay == true && isCompatible($0)
@@ -123,7 +151,9 @@ public struct JellyfinPlaybackService: PlaybackService {
             status: 415, body: "No playable stream in PlaybackInfo response")
     }
 
-    private func directPlayURL(itemId: String, sourceId: String, playSessionId: String, staticStream: Bool = true) throws -> URL {
+    private func directPlayURL(
+        itemId: String, sourceId: String, playSessionId: String, staticStream: Bool = true
+    ) throws -> URL {
         guard let token = http.accessToken else { throw JellyfinAPIError.unauthorized }
         guard var comps = URLComponents(url: http.server.url, resolvingAgainstBaseURL: false) else {
             throw JellyfinAPIError.invalidURL
@@ -146,50 +176,7 @@ public struct JellyfinPlaybackService: PlaybackService {
     }
 
     func composeTranscodeURL(_ transcodingUrl: String) throws -> URL {
-        // TranscodingUrl is server-relative (starts with "/videos/...").
-        // Absolute URLs are rare but supported.
-        if transcodingUrl.lowercased().hasPrefix("http") {
-            guard let url = URL(string: transcodingUrl) else { throw JellyfinAPIError.invalidURL }
-            return url
-        }
-        guard var comps = URLComponents(url: http.server.url, resolvingAgainstBaseURL: false) else {
-            throw JellyfinAPIError.invalidURL
-        }
-        var basePath = comps.percentEncodedPath
-        if basePath.hasSuffix("/") { basePath.removeLast() }
-        let parts = transcodingUrl.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
-        let path = String(parts[0])
-        // The `percentEncoded*` setters trap on a character that is illegal in
-        // that component, so escape whatever the server left raw first.
-        comps.percentEncodedPath =
-            basePath + Self.escapingInvalid(
-                path.hasPrefix("/") ? path : "/" + path, allowed: .urlPathAllowed)
-        comps.percentEncodedQuery =
-            parts.count > 1
-            ? Self.escapingInvalid(String(parts[1]), allowed: .urlQueryAllowed) : nil
-        comps.fragment = nil
-        guard let url = comps.url else { throw JellyfinAPIError.invalidURL }
-        return url
-    }
-
-    /// Percent-encodes everything outside `allowed` while keeping valid `%XX`
-    /// escapes as they are, so an already-encoded string is not encoded twice.
-    private static func escapingInvalid(_ raw: String, allowed: CharacterSet) -> String {
-        let bytes = Array(raw.utf8)
-        func isHexDigit(at index: Int) -> Bool {
-            index < bytes.count && Character(UnicodeScalar(bytes[index])).isHexDigit
-        }
-        var out = ""
-        for (i, byte) in bytes.enumerated() {
-            let scalar = UnicodeScalar(byte)
-            let isEscape = scalar == "%" && isHexDigit(at: i + 1) && isHexDigit(at: i + 2)
-            if isEscape || (scalar.isASCII && allowed.contains(scalar)) {
-                out.unicodeScalars.append(scalar)
-            } else {
-                out += String(format: "%%%02X", Int(byte))
-            }
-        }
-        return out
+        try ServerRelativeURL.resolve(transcodingUrl, against: http.server.url)
     }
 
     // MARK: - Reporting
@@ -199,8 +186,8 @@ public struct JellyfinPlaybackService: PlaybackService {
             itemId: session.itemId,
             mediaSourceId: session.mediaSourceId,
             playSessionId: session.playSessionId,
-            audioStreamIndex: nil,
-            subtitleStreamIndex: nil,
+            audioStreamIndex: session.selectedAudioTrackId,
+            subtitleStreamIndex: session.selectedSubtitleTrackId,
             playMethod: session.playMethod.rawValue,
             canSeek: true,
             positionTicks: Int64(session.startPositionSeconds * 10_000_000)
@@ -212,7 +199,9 @@ public struct JellyfinPlaybackService: PlaybackService {
         }
     }
 
-    public func reportProgress(session: PlaybackSession, positionSeconds: TimeInterval, isPaused: Bool) async {
+    public func reportProgress(
+        session: PlaybackSession, positionSeconds: TimeInterval, isPaused: Bool
+    ) async {
         let body = PlaybackProgressInfoDTO(
             itemId: session.itemId,
             mediaSourceId: session.mediaSourceId,
@@ -231,7 +220,9 @@ public struct JellyfinPlaybackService: PlaybackService {
         }
     }
 
-    public func reportStopped(session: PlaybackSession, positionSeconds: TimeInterval, failed: Bool) async {
+    public func reportStopped(
+        session: PlaybackSession, positionSeconds: TimeInterval, failed: Bool
+    ) async {
         let body = PlaybackStopInfoDTO(
             itemId: session.itemId,
             mediaSourceId: session.mediaSourceId,

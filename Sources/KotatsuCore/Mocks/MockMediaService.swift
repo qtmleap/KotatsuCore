@@ -8,35 +8,43 @@ public struct MockMediaService: MediaService {
     }
 
     public func fetchHeroFeatured() async throws -> MediaItem? {
-        try await delay(); return SampleData.heroFeatured
+        try await delay()
+        return SampleData.heroFeatured
     }
 
     public func fetchContinueWatching() async throws -> [MediaItem] {
-        try await delay(); return SampleData.continueWatching
+        try await delay()
+        return SampleData.continueWatching
     }
 
     public func fetchNextUp() async throws -> [MediaItem] {
-        try await delay(); return SampleData.nextUp
+        try await delay()
+        return SampleData.nextUp
     }
 
     public func fetchLatestMovies() async throws -> [MediaItem] {
-        try await delay(); return SampleData.latestMovies
+        try await delay()
+        return SampleData.latestMovies
     }
 
     public func fetchLatestSeries() async throws -> [MediaItem] {
-        try await delay(); return SampleData.latestSeries
+        try await delay()
+        return SampleData.latestSeries
     }
 
     public func fetchFavorites() async throws -> [MediaItem] {
-        try await delay(); return SampleData.favorites
+        try await delay()
+        return SampleData.favorites
     }
 
     public func fetchRandomForRewatch() async throws -> [MediaItem] {
-        try await delay(); return SampleData.randomForRewatch
+        try await delay()
+        return SampleData.randomForRewatch
     }
 
     public func fetchRandomSuggestions() async throws -> [MediaItem] {
-        try await delay(); return SampleData.randomForRewatch
+        try await delay()
+        return SampleData.randomForRewatch
     }
 
     public func fetchGenres(for kind: MediaKind) async throws -> [String] {
@@ -52,18 +60,26 @@ public struct MockMediaService: MediaService {
         return pool.filter { $0.genres.contains(genre) }
     }
 
+    public func fetchLibraryPage(_ query: LibraryQuery) async throws -> LibraryPage {
+        try await delay()
+        return LibraryPage(pool: SampleData.movies + SampleData.series, query: query)
+    }
+
     public func fetchDetail(id: String) async throws -> MediaDetail {
         try await delay()
-        let item = (SampleData.movies + SampleData.series).first { $0.id == id } ?? SampleData.movies[0]
+        let item =
+            (SampleData.movies + SampleData.series).first { $0.id == id } ?? SampleData.movies[0]
         return SampleData.detail(for: item)
     }
 
     public func fetchSeasons(seriesId: String) async throws -> [Season] {
-        try await delay(); return SampleData.seasons(for: seriesId)
+        try await delay()
+        return SampleData.seasons(for: seriesId)
     }
 
     public func fetchEpisodes(seasonId: String) async throws -> [Episode] {
-        try await delay(); return SampleData.episodes(for: seasonId)
+        try await delay()
+        return SampleData.episodes(for: seasonId)
     }
 
     public func fetchNextEpisode(seriesId: String) async throws -> Episode? {

@@ -40,6 +40,9 @@ public actor JellyfinSyncPlayService: SyncPlayService {
     var reconnectTask: Task<Void, Never>?
     /// Failed attempts since the last received frame; indexes `reconnectDelays`.
     var reconnectAttempt = 0
+    var clockEstimator = SyncPlayClockEstimator()
+    /// Non-nil only while a background clock measurement is running.
+    var clockSyncTask: Task<Void, Never>?
 
     let urlSession: URLSession
     let reconnectDelays: [Duration]
@@ -83,6 +86,7 @@ public actor JellyfinSyncPlayService: SyncPlayService {
 
     deinit {
         reconnectTask?.cancel()
+        clockSyncTask?.cancel()
         listenerTask?.cancel()
         keepAliveTask?.cancel()
         socketTask?.cancel(with: .goingAway, reason: nil)
@@ -98,6 +102,7 @@ public actor JellyfinSyncPlayService: SyncPlayService {
     public func shutdown() async {
         guard !isShutDown else { return }
         isShutDown = true
+        clockSyncTask?.cancel()
         disconnectSocket()
         _currentGroup = nil
         eventContinuation.finish()
@@ -142,7 +147,8 @@ public actor JellyfinSyncPlayService: SyncPlayService {
             let after = try await http.send(SyncPlayListRequest())
             guard let created = after.first(where: { !priorIds.contains($0.groupId) }) else {
                 throw JellyfinAPIError.decoding(
-                    underlying: "SyncPlay/New succeeded but no new group was found in /SyncPlay/List"
+                    underlying:
+                        "SyncPlay/New succeeded but no new group was found in /SyncPlay/List"
                 )
             }
             dto = created
@@ -153,6 +159,7 @@ public actor JellyfinSyncPlayService: SyncPlayService {
         guard !isShutDown else { return group }
         _currentGroup = group
         ensureSocketConnected()
+        scheduleClockSync()
         eventContinuation.yield(.groupChanged(group))
         return group
     }
@@ -167,6 +174,7 @@ public actor JellyfinSyncPlayService: SyncPlayService {
             eventContinuation.yield(.groupChanged(group))
         }
         ensureSocketConnected()
+        scheduleClockSync()
     }
 
     public func leaveGroup() async throws {
@@ -217,7 +225,7 @@ public actor JellyfinSyncPlayService: SyncPlayService {
                 positionTicks: Int64(positionSeconds * 10_000_000),
                 isPlaying: isPlaying,
                 playlistItemId: playlistItemId,
-                when: Date()
+                when: serverNow
             ))
     }
 
@@ -230,7 +238,7 @@ public actor JellyfinSyncPlayService: SyncPlayService {
                 positionTicks: Int64(positionSeconds * 10_000_000),
                 isPlaying: isPlaying,
                 playlistItemId: playlistItemId,
-                when: Date()
+                when: serverNow
             ))
     }
 

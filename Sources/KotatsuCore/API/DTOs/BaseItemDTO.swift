@@ -202,7 +202,7 @@ public struct SearchHintDTO: Codable, Sendable {
             comps.queryItems = [
                 URLQueryItem(name: "tag", value: tag),
                 URLQueryItem(name: "quality", value: "90"),
-                URLQueryItem(name: "maxWidth", value: "600")
+                URLQueryItem(name: "maxWidth", value: "600"),
             ]
             poster = comps.url
         }

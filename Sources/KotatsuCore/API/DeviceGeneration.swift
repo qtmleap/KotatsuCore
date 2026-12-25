@@ -1,9 +1,10 @@
 import Foundation
+
 #if canImport(VideoToolbox)
-import VideoToolbox
+    import VideoToolbox
 #endif
 #if canImport(CoreMedia)
-import CoreMedia
+    import CoreMedia
 #endif
 
 /// Detected hardware family used to shape the DeviceProfile sent to
@@ -32,10 +33,10 @@ import CoreMedia
 ///   path as the A8 to avoid surprises. Simulators cannot decode HEVC via
 ///   VideoToolbox in the same way real hardware does.
 public enum DeviceGeneration: Sendable, Equatable {
-    case appleTVHD          // AppleTV5,3 – A8
-    case appleTV4K          // AppleTV6,2, AppleTV11,1 and newer
-    case iPad               // iPadN,X running iPadOS 17 — A10 or newer
-    case iPhone             // iPhoneN,X running iOS 17 — A12 or newer
+    case appleTVHD  // AppleTV5,3 – A8
+    case appleTV4K  // AppleTV6,2, AppleTV11,1 and newer
+    case iPad  // iPadN,X running iPadOS 17 — A10 or newer
+    case iPhone  // iPhoneN,X running iOS 17 — A12 or newer
     case simulator
     case unknown(String)
 
@@ -86,11 +87,11 @@ public enum DeviceGeneration: Sendable, Equatable {
         case .iPhone: return "iPhone"
         case .simulator, .unknown:
             #if os(tvOS)
-            return "Apple TV"
+                return "Apple TV"
             #elseif os(iOS)
-            return "iOS Device"
+                return "iOS Device"
             #else
-            return "Apple Device"
+                return "Apple Device"
             #endif
         }
     }
@@ -152,29 +153,31 @@ public enum DeviceGenerationDetector {
     /// software decoding.
     public static func hardwareSupportsHEVC() -> Bool {
         #if canImport(VideoToolbox) && canImport(CoreMedia)
-        if #available(tvOS 11.0, iOS 11.0, macOS 10.13, *) {
-            return VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)
-        }
-        return false
+            if #available(tvOS 11.0, iOS 11.0, macOS 10.13, *) {
+                return VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)
+            }
+            return false
         #else
-        return false
+            return false
         #endif
     }
 }
 
 /// A single row in `DeviceProfileBuilder.subtitleSupport` — the subtitle
-/// format we advertise plus the delivery method AVPlayer needs for it.
+/// format we advertise plus the delivery method the player needs for it.
 public struct SubtitleProfileDescriptor: Sendable, Hashable {
     public enum Method: String, Sendable, Hashable {
         case external = "External"
         case hls = "Hls"
         case encode = "Encode"
+        case embed = "Embed"
 
         public var displayName: String {
             switch self {
             case .external: return "外部"
             case .hls: return "HLS"
             case .encode: return "焼き込み"
+            case .embed: return "埋め込み"
             }
         }
     }

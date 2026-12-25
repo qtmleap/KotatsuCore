@@ -18,19 +18,24 @@ extension BaseItemDTO {
         } else {
             itemForImage = id
         }
-        return Self.makeImageURL(itemId: itemForImage, kind: kind, tag: tag, server: server, maxWidth: maxWidth)
+        return Self.makeImageURL(
+            itemId: itemForImage, kind: kind, tag: tag, server: server, maxWidth: maxWidth)
     }
 
     /// Builds an `/Items/{id}/Images/{kind}` URL for an arbitrary
     /// (itemId, kind, tag) triplet — used for parent-series image fallbacks
     /// where the "owner" of the artwork is a different item than `self`.
-    private static func makeImageURL(itemId: String, kind: String, tag: String, server: Server, maxWidth: Int?) -> URL? {
+    private static func makeImageURL(
+        itemId: String, kind: String, tag: String, server: Server, maxWidth: Int?
+    ) -> URL? {
         guard var comps = URLComponents(url: server.url, resolvingAgainstBaseURL: false) else {
             return nil
         }
         var basePath = server.url.path
         if basePath.hasSuffix("/") { basePath.removeLast() }
-        let suffix = kind == "Backdrop" ? "/Items/\(itemId)/Images/Backdrop/0" : "/Items/\(itemId)/Images/\(kind)"
+        let suffix =
+            kind == "Backdrop"
+            ? "/Items/\(itemId)/Images/Backdrop/0" : "/Items/\(itemId)/Images/\(kind)"
         comps.path = basePath + suffix
         // Force an explicit format. Without `format`, Jellyfin picks the
         // encoding based on source file / server config and can hand back
@@ -45,7 +50,7 @@ extension BaseItemDTO {
         var query: [URLQueryItem] = [
             URLQueryItem(name: "tag", value: tag),
             URLQueryItem(name: "format", value: format),
-            URLQueryItem(name: "quality", value: "90")
+            URLQueryItem(name: "quality", value: "90"),
         ]
         if let maxWidth {
             query.append(URLQueryItem(name: "maxWidth", value: "\(maxWidth)"))
@@ -59,14 +64,18 @@ extension BaseItemDTO {
     /// items that aren't episodes or that lack the parent reference.
     public func seriesPrimaryImageURL(server: Server, maxWidth: Int? = nil) -> URL? {
         guard let sid = seriesId, let tag = seriesPrimaryImageTag, !tag.isEmpty else { return nil }
-        return Self.makeImageURL(itemId: sid, kind: "Primary", tag: tag, server: server, maxWidth: maxWidth)
+        return Self.makeImageURL(
+            itemId: sid, kind: "Primary", tag: tag, server: server, maxWidth: maxWidth)
     }
 
     /// URL for the parent series's Logo — set on episodes so an episode
     /// tile can display the show's title logo overlay.
     public func parentLogoImageURL(server: Server, maxWidth: Int? = nil) -> URL? {
-        guard let pid = parentLogoItemId, let tag = parentLogoImageTag, !tag.isEmpty else { return nil }
-        return Self.makeImageURL(itemId: pid, kind: "Logo", tag: tag, server: server, maxWidth: maxWidth)
+        guard let pid = parentLogoItemId, let tag = parentLogoImageTag, !tag.isEmpty else {
+            return nil
+        }
+        return Self.makeImageURL(
+            itemId: pid, kind: "Logo", tag: tag, server: server, maxWidth: maxWidth)
     }
 
     /// Selects the largest available trickplay variant across the primary
@@ -127,10 +136,12 @@ extension BaseItemDTO {
         // Continue Watching / Next Up rows read as "the show", not "the
         // one episode". Falls back to the item's own Primary for movies,
         // series themselves, and edge cases where the parent tag is absent.
-        let poster = seriesPrimaryImageURL(server: server, maxWidth: 600)
+        let poster =
+            seriesPrimaryImageURL(server: server, maxWidth: 600)
             ?? imageURL(kind: "Primary", server: server, maxWidth: 600)
         // Same idea for the title logo — series-parent first, own next.
-        let logo = imageURL(kind: "Logo", server: server, maxWidth: 800)
+        let logo =
+            imageURL(kind: "Logo", server: server, maxWidth: 800)
             ?? parentLogoImageURL(server: server, maxWidth: 800)
         // Episode still frame: for episode payloads Jellyfin stores the
         // screencap as the item's own Primary. `Thumb` is the landscape
@@ -179,7 +190,7 @@ extension BaseItemDTO {
             overview: overview,
             genres: genres ?? [],
             tagline: taglines?.first,
-            mediaSources: (mediaSources ?? []).map { $0.toDomain() },
+            mediaSources: (mediaSources ?? []).map { $0.toDomain(server: server) },
             episodeCount: recursiveItemCount
         )
     }
@@ -203,7 +214,7 @@ extension BaseItemDTO {
                 guard let p = path, let s = MediaSource.detect(fromPath: p) else { return nil }
                 return MediaSource.detectVariant(fromPath: p, source: s)
             }(),
-            primarySource: mediaSources?.first?.toDomain(),
+            primarySource: mediaSources?.first?.toDomain(server: server),
             isWatched: userData?.played ?? false
         )
     }

@@ -5,6 +5,7 @@ extension DeviceProfileBuilder {
     // MARK: - DirectPlayProfiles
 
     func directPlayProfiles() -> [[String: Any]] {
+        if engine == .vlcKit { return vlcDirectPlayProfiles() }
         var profiles: [[String: Any]] = []
 
         // H.264 / AVC direct play — always supported.
@@ -13,7 +14,7 @@ extension DeviceProfileBuilder {
             "Type": "Video",
             "Container": videoContainers,
             "VideoCodec": "h264",
-            "AudioCodec": "aac,mp3,ac3,eac3"
+            "AudioCodec": "aac,mp3,ac3,eac3",
         ])
 
         // HEVC direct play — Apple TV 4K, iPad and iPhone.
@@ -24,17 +25,34 @@ extension DeviceProfileBuilder {
                 "VideoCodec": "hevc",
                 // FLAC/ALAC/OPUS only on newer OS; AVPlayer handles all of
                 // these since tvOS 11 / iOS 11.
-                "AudioCodec": "aac,mp3,ac3,eac3,flac,alac,opus"
+                "AudioCodec": "aac,mp3,ac3,eac3,flac,alac,opus",
             ])
         }
 
         // Audio-only.
         profiles.append([
             "Type": "Audio",
-            "Container": "mp3,aac,m4a,m4b,flac,alac,wav,mp4"
+            "Container": "mp3,aac,m4a,m4b,flac,alac,wav,mp4",
         ])
 
         return profiles
+    }
+
+    /// One video row covering every combination: libVLC demuxes and decodes
+    /// independently, so no codec is tied to a container.
+    private func vlcDirectPlayProfiles() -> [[String: Any]] {
+        [
+            [
+                "Type": "Video",
+                "Container": directPlayContainers.joined(separator: ","),
+                "VideoCodec": directPlayVideoCodecs.joined(separator: ","),
+                "AudioCodec": directPlayAudioCodecs.joined(separator: ","),
+            ],
+            [
+                "Type": "Audio",
+                "Container": "mp3,aac,m4a,m4b,flac,alac,wav,mp4,opus,ogg",
+            ],
+        ]
     }
 
     // MARK: - CodecProfiles
@@ -43,6 +61,7 @@ extension DeviceProfileBuilder {
     /// possible for a given media source. These are the guardrails that
     /// prevent the server from handing us content the hardware can't decode.
     func codecProfiles() -> [[String: Any]] {
+        if engine == .vlcKit { return vlcCodecProfiles() }
         var profiles: [[String: Any]] = []
 
         // H.264 constraints: Main / High profile, up to Level 4.2 on A8
@@ -56,33 +75,33 @@ extension DeviceProfileBuilder {
                     "Condition": "NotEquals",
                     "Property": "IsAnamorphic",
                     "Value": "true",
-                    "IsRequired": false
+                    "IsRequired": false,
                 ],
                 [
                     "Condition": "EqualsAny",
                     "Property": "VideoProfile",
                     "Value": "high|main|baseline|constrained baseline",
-                    "IsRequired": false
+                    "IsRequired": false,
                 ],
                 [
                     "Condition": "LessThanEqual",
                     "Property": "VideoLevel",
                     "Value": h264Level,
-                    "IsRequired": false
+                    "IsRequired": false,
                 ],
                 [
                     "Condition": "LessThanEqual",
                     "Property": "Width",
                     "Value": "\(maxResolutionWidth)",
-                    "IsRequired": false
+                    "IsRequired": false,
                 ],
                 [
                     "Condition": "LessThanEqual",
                     "Property": "VideoBitDepth",
                     "Value": "8",
-                    "IsRequired": false
+                    "IsRequired": false,
                 ],
-            ]
+            ],
         ])
 
         if advertisesHEVC {
@@ -94,33 +113,33 @@ extension DeviceProfileBuilder {
                         "Condition": "NotEquals",
                         "Property": "IsAnamorphic",
                         "Value": "true",
-                        "IsRequired": false
+                        "IsRequired": false,
                     ],
                     [
                         "Condition": "EqualsAny",
                         "Property": "VideoProfile",
                         "Value": "main|main 10",
-                        "IsRequired": false
+                        "IsRequired": false,
                     ],
                     [
                         "Condition": "LessThanEqual",
                         "Property": "VideoLevel",
-                        "Value": "153", // HEVC L5.1 (5*30 + 3 = 153) — 4K60
-                        "IsRequired": false
+                        "Value": "153",  // HEVC L5.1 (5*30 + 3 = 153) — 4K60
+                        "IsRequired": false,
                     ],
                     [
                         "Condition": "LessThanEqual",
                         "Property": "Width",
                         "Value": "\(maxResolutionWidth)",
-                        "IsRequired": false
+                        "IsRequired": false,
                     ],
                     [
                         "Condition": "LessThanEqual",
                         "Property": "VideoBitDepth",
                         "Value": "10",
-                        "IsRequired": false
+                        "IsRequired": false,
                     ],
-                ]
+                ],
             ])
         }
         // NOTE: We intentionally do NOT add profiles for AV1 or VP9. No
@@ -129,6 +148,26 @@ extension DeviceProfileBuilder {
         // advertise from a static profile. Jellyfin transcodes as needed.
 
         return profiles
+    }
+
+    /// Only the width cap survives, applied to every codec (no `Codec` key).
+    /// Profile, level, bit depth and anamorphism limits describe hardware
+    /// decoders; repeating them would force a transcode of files such as Hi10P
+    /// H.264 that libVLC decodes in software.
+    private func vlcCodecProfiles() -> [[String: Any]] {
+        [
+            [
+                "Type": "Video",
+                "Conditions": [
+                    [
+                        "Condition": "LessThanEqual",
+                        "Property": "Width",
+                        "Value": "\(maxResolutionWidth)",
+                        "IsRequired": false,
+                    ]
+                ],
+            ]
+        ]
     }
 
     // MARK: - TranscodingProfiles
@@ -169,7 +208,7 @@ extension DeviceProfileBuilder {
             "MinSegments": 2,
             "BreakOnNonKeyFrames": true,
             "EnableSubtitlesInManifest": true,
-            "MaxAudioChannels": "6"
+            "MaxAudioChannels": "6",
         ])
 
         // HLS in MPEG-TS — H.264 only, kept as the conservative fallback for
@@ -191,7 +230,7 @@ extension DeviceProfileBuilder {
             "MinSegments": 2,
             "BreakOnNonKeyFrames": true,
             "EnableSubtitlesInManifest": true,
-            "MaxAudioChannels": "6"
+            "MaxAudioChannels": "6",
         ])
 
         // Music transcode fallback.
@@ -200,7 +239,7 @@ extension DeviceProfileBuilder {
             "Container": "aac",
             "AudioCodec": "aac",
             "Context": "Streaming",
-            "Protocol": "http"
+            "Protocol": "http",
         ])
 
         return profiles

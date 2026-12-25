@@ -1,0 +1,170 @@
+# Swift Package CI. Based on qtmleap's integration.swift-package template.
+# CI gates: 1) commitlint  2) formatter check  3) max file length (400 lines)  4) build (compiler lint)
+# 5) tests.
+#
+# This repository is public and the jobs run on self-hosted runners, so every job skips pull requests
+# from forks. Fork code must never run on an org runner.
+name: Integration
+
+on:
+  pull_request:
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  commitlint:
+    name: Commit Lint
+    runs-on: [self-hosted, ubuntu-latest, docker]
+    timeout-minutes: 10
+    if: >-
+      github.event_name != 'workflow_dispatch' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      # Installed outside the repository so the checkout gets no package.json or lockfile.
+      # The repository's own commitlint config wins; otherwise the canonical qtmleap rules apply.
+      - name: Install commitlint (isolated)
+        run: |
+          CL_DIR="$RUNNER_TEMP/commitlint"
+          mkdir -p "$CL_DIR"
+          bun add --cwd "$CL_DIR" @commitlint/cli @commitlint/config-conventional conventional-changelog-conventionalcommits
+          echo "NODE_PATH=$CL_DIR/node_modules" >> "$GITHUB_ENV"
+          CONFIG=""
+          for f in .commitlintrc.yaml .commitlintrc.yml .commitlintrc.json .commitlintrc commitlint.config.mjs commitlint.config.cjs commitlint.config.js commitlint.config.mts commitlint.config.ts; do
+            if [ -f "$f" ]; then CONFIG="$f"; break; fi
+          done
+          if [ -n "$CONFIG" ]; then
+            echo "Using repository commitlint config: $CONFIG"
+            cp "$CONFIG" "$CL_DIR/$CONFIG"
+            echo "COMMITLINT_CONFIG=$CL_DIR/$CONFIG" >> "$GITHUB_ENV"
+          else
+            echo "No repository commitlint config; using qtmleap canonical rules."
+            cat > "$CL_DIR/commitlint.config.mjs" <<'EOF'
+          export default {
+            extends: ['@commitlint/config-conventional'],
+            rules: {
+              'header-max-length': [2, 'always', 128],
+              'type-enum': [
+                2,
+                'always',
+                ['build', 'ui', 'ci', 'docs', 'feat', 'fix', 'perf', 'refactor', 'revert', 'format', 'test', 'chore'],
+              ],
+            },
+          };
+          EOF
+            echo "COMMITLINT_CONFIG=$CL_DIR/commitlint.config.mjs" >> "$GITHUB_ENV"
+          fi
+
+      - name: Validate PR commits
+        if: github.event_name == 'pull_request'
+        run: |
+          bun "$RUNNER_TEMP/commitlint/node_modules/.bin/commitlint" \
+            --config "$COMMITLINT_CONFIG" \
+            --cwd "$GITHUB_WORKSPACE" \
+            --from "${{ github.event.pull_request.base.sha }}" \
+            --to "${{ github.event.pull_request.head.sha }}" \
+            --verbose
+
+      - name: Validate last commit
+        if: github.event_name == 'push'
+        run: |
+          bun "$RUNNER_TEMP/commitlint/node_modules/.bin/commitlint" \
+            --config "$COMMITLINT_CONFIG" \
+            --cwd "$GITHUB_WORKSPACE" \
+            --last \
+            --verbose
+
+  lint:
+    name: Lint & Format
+    runs-on: [self-hosted, macos-26]
+    timeout-minutes: 15
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # Rules come from .swift-format. Only Sources is format-checked; Tests is not yet formatted.
+      - name: swift-format lint (Sources)
+        run: xcrun swift-format lint --recursive --parallel --strict Sources
+
+      # Test files that were already over the limit are capped at their current size: they may
+      # shrink but not grow. Delete an entry once its file is split below the limit.
+      - name: Check max file length (400 lines)
+        env:
+          MAX_LINES: "400"
+        run: |
+          set -euo pipefail
+          limit_for() {
+            case "$1" in
+              Tests/KotatsuCoreTests/DTODecodeTests.swift) echo 431 ;;
+              Tests/KotatsuCoreTests/DeviceProfileBuilderTests.swift) echo 430 ;;
+              Tests/KotatsuCoreTests/JFRequestTests.swift) echo 450 ;;
+              Tests/KotatsuCoreTests/LogRedactionTests.swift) echo 441 ;;
+              Tests/KotatsuCoreTests/ScopedAccountTests.swift) echo 735 ;;
+              Tests/KotatsuCoreTests/SyncPlayWireServer.swift) echo 418 ;;
+              Tests/KotatsuCoreTests/SyncPlayWireTests.swift) echo 845 ;;
+              *) echo "$MAX_LINES" ;;
+            esac
+          }
+          FAILED=0
+          while IFS= read -r -d '' file; do
+            [ -f "$file" ] || continue
+            lines=$(wc -l < "$file" | tr -d '[:space:]')
+            limit=$(limit_for "$file")
+            if [ "$lines" -gt "$limit" ]; then
+              echo "::error file=${file}::File has ${lines} lines (limit: ${limit}); split into smaller modules."
+              FAILED=1
+            fi
+          done < <(git ls-files -z -- 'Sources/*.swift' 'Tests/*.swift')
+          exit "$FAILED"
+
+  test:
+    name: Build & Test
+    runs-on: [self-hosted, macos-26]
+    timeout-minutes: 30
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Show toolchain
+        run: swift --version
+
+      - name: Cache SwiftPM
+        uses: actions/cache@v6
+        with:
+          path: |
+            .build
+            ~/Library/Caches/org.swift.swiftpm
+          key: spm-${{ runner.os }}-${{ hashFiles('Package.resolved', 'Package.swift') }}
+          restore-keys: |
+            spm-${{ runner.os }}-
+
+      - name: Build (including tests)
+        run: swift build --build-tests
+
+      - name: Test
+        run: swift test --skip-build --parallel

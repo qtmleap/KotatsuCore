@@ -75,7 +75,7 @@ struct PlayRequestBody: Encodable, Sendable {
 /// issuing an Unpause command, which is how the "everyone starts at the
 /// same wall-clock time" invariant is maintained.
 struct ReadyRequestBody: Encodable, Sendable {
-    let when: Date
+    let when: SyncPlayTimestamp
     let positionTicks: Int64
     let isPlaying: Bool
     let playlistItemId: String?
@@ -91,7 +91,7 @@ struct ReadyRequestBody: Encodable, Sendable {
 /// stall / rebuffer. Server transitions the group to Waiting and pauses
 /// everyone else until we send Ready again.
 struct BufferingRequestBody: Encodable, Sendable {
-    let when: Date
+    let when: SyncPlayTimestamp
     let positionTicks: Int64
     let isPlaying: Bool
     let playlistItemId: String?
@@ -101,6 +101,38 @@ struct BufferingRequestBody: Encodable, Sendable {
         case isPlaying = "IsPlaying"
         case playlistItemId = "PlaylistItemId"
     }
+}
+
+/// ISO 8601 with milliseconds. `JellyfinJSON.encoder` writes whole seconds,
+/// an error larger than the clock offset that `When` has to carry.
+struct SyncPlayTimestamp: Encodable, Sendable {
+    let date: Date
+
+    func encode(to encoder: any Encoder) throws {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        var container = encoder.singleValueContainer()
+        try container.encode(formatter.string(from: date))
+    }
+}
+
+/// Response of `GET /GetUtcTime`: when the server received the request and
+/// when it sent the answer, both on its own clock.
+struct UtcTimeResponseDTO: Decodable, Sendable {
+    let requestReceptionTime: Date
+    let responseTransmissionTime: Date
+
+    private enum CodingKeys: String, CodingKey {
+        case requestReceptionTime = "RequestReceptionTime"
+        case responseTransmissionTime = "ResponseTransmissionTime"
+    }
+}
+
+/// Body for `POST /SyncPlay/Ping`. The server delays group commands by the
+/// highest ping of its members, in milliseconds.
+struct PingRequestBody: Encodable, Sendable {
+    let ping: Int64
+    enum CodingKeys: String, CodingKey { case ping = "Ping" }
 }
 
 // MARK: - WebSocket payloads
