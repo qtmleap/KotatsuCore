@@ -20,9 +20,17 @@ public actor JellyfinAuthService: AuthService {
     private let store: JellyfinAccountStore
     private let logger = Logger(subsystem: "app.jellyfin.tvos", category: "auth")
 
-    /// Called when the underlying HTTP client detects a 401. Consumers of
-    /// the service can wire this to sign out or prompt for re-auth.
-    public var onUnauthorized: (@Sendable () -> Void)?
+    /// Called when the server answers a request that carried a token with 401.
+    /// Consumers of the service can wire this to sign out or prompt for
+    /// re-auth. Stored on the HTTP client, which is what detects the 401.
+    public var onUnauthorized: (@Sendable () -> Void)? {
+        get { http.onUnauthorized }
+        set { http.setOnUnauthorized(newValue) }
+    }
+
+    public func setOnUnauthorized(_ callback: (@Sendable () -> Void)?) {
+        http.setOnUnauthorized(callback)
+    }
 
     // Storage keys — kept as constants for reuse in tests.
     static let currentUserKey = JellyfinAccountStore.currentUserKey

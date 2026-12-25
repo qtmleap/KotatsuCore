@@ -159,4 +159,99 @@ final class QuickConnectPollAndCancellationTests: XCTestCase {
         }
         XCTAssertLessThan(Date().timeIntervalSince(cancelledAt), 5)
     }
+
+    // MARK: - Cancelling a real poll
+
+    /// The in-flight request answers after this long, successfully: ignoring
+    /// the cancellation would go on to the exchange or return a session. It is
+    /// below the 8 s request timeout so that timing out cannot pass either.
+    private static let slowAnswer: TimeInterval = 6
+    private static let promptly: TimeInterval = 2
+
+    func testCancellingDuringThePollThrowsWithoutExchangingTheSecret() async throws {
+        try await assertCancellingPoll(
+            whileAnswering: "/QuickConnect/Connect",
+            leavesOnly: ["GET /QuickConnect/Connect"])
+    }
+
+    func testCancellingDuringTheExchangeThrowsAndPersistsNothing() async throws {
+        try await assertCancellingPoll(
+            whileAnswering: Self.exchangePath,
+            leavesOnly: ["GET /QuickConnect/Connect", "POST \(Self.exchangePath)"])
+    }
+
+    /// Runs `pollQuickConnect` against a server that approves the code but is
+    /// slow to answer `slowPath`, and cancels once that request has arrived.
+    private func assertCancellingPoll(
+        whileAnswering slowPath: String, leavesOnly expectedRequests: [String],
+        file: StaticString = #filePath, line: UInt = #line
+    ) async throws {
+        let userId = "cancelled-user"
+        let (loopback, server) = try await makeServer { request in
+            var response: ScriptedHTTPServer.Response =
+                request.path.hasPrefix(Self.exchangePath)
+                ? .json(["AccessToken": "synthetic-token", "User": ["Id": userId, "Name": "U"]])
+                : .json(["Authenticated": true, "Secret": "synthetic-secret", "Code": "123456"])
+            if request.path.hasPrefix(slowPath) { response.delay = Self.slowAnswer }
+            return response
+        }
+        let suiteName = "app.jellyfin.tvos.tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        let keychain = KeychainStore(service: suiteName)
+        defer {
+            keychain.removeEntireService()
+            defaults.removePersistentDomain(forName: suiteName)
+        }
+        let http = JellyfinHTTPClient(server: server, deviceId: "test-device")
+        let service = JellyfinAuthService(
+            http: http, keychain: keychain,
+            defaults: try XCTUnwrap(UserDefaults(suiteName: suiteName)))
+        let session = makeSession(expiresIn: 600)
+        // The query carries the secret; only method and path matter here.
+        let received = {
+            loopback.requests.map { "\($0.method) \($0.path.prefix { $0 != "?" })" }
+        }
+
+        let task = Task { try await service.pollQuickConnect(server: server, session: session) }
+        let deadline = Date().addingTimeInterval(5)
+        while received().count < expectedRequests.count, Date() < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(received(), expectedRequests, "before cancelling", file: file, line: line)
+
+        let cancelledAt = Date()
+        task.cancel()
+        let result = await task.result
+        XCTAssertLessThan(
+            Date().timeIntervalSince(cancelledAt), Self.promptly, file: file, line: line)
+        XCTAssertThrowsError(try result.get(), file: file, line: line) { error in
+            XCTAssertTrue(
+                error is CancellationError, "Expected CancellationError, got \(error)",
+                file: file, line: line)
+        }
+        XCTAssertEqual(received(), expectedRequests, "after cancelling", file: file, line: line)
+
+        let storedUsers = await service.storedUsers()
+        let currentUser = await service.currentUser()
+        let storedToken = await service.accessToken(for: userId)
+        XCTAssertTrue(storedUsers.isEmpty, file: file, line: line)
+        XCTAssertNil(currentUser, file: file, line: line)
+        XCTAssertNil(storedToken, file: file, line: line)
+        let account = StoredUser(
+            profile: UserProfile(id: userId, name: "U", serverId: server.id), server: server)
+        for key in [
+            JellyfinAccountStore.tokenKey(account),
+            JellyfinAccountStore.legacyTokenKey(rawId: userId),
+        ] {
+            XCTAssertNil(keychain.string(forKey: key), file: file, line: line)
+        }
+        for key in [
+            JellyfinAuthService.storedUsersKey, JellyfinAuthService.currentUserKey,
+            JellyfinAuthService.currentAccountKey,
+        ] {
+            XCTAssertNil(defaults.object(forKey: key), key, file: file, line: line)
+        }
+        XCTAssertNil(http.accessToken, file: file, line: line)
+        XCTAssertNil(http.userId, file: file, line: line)
+    }
 }

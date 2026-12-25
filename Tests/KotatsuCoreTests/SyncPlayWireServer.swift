@@ -29,6 +29,8 @@ final class SyncPlayWireServer: @unchecked Sendable {
     private var open: [ObjectIdentifier: NWConnection] = [:]
     private var socket: NWConnection?
     private var upgrades = 0
+    private var attempts: [ContinuousClock.Instant] = []
+    private var refusalsLeft = 0
     private let holdUpgrade: Bool
     private var pendingUpgrade: (key: String, connection: NWConnection)?
 
@@ -55,6 +57,21 @@ final class SyncPlayWireServer: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return upgrades
+    }
+
+    /// When each `/socket` request arrived, refused ones included.
+    var upgradeAttempts: [ContinuousClock.Instant] { lock.withLock { attempts } }
+
+    /// Drops the open WebSocket without a close frame, as a network loss would,
+    /// and answers the next `refusals` upgrade requests with an empty 204.
+    func dropSocket(refusingNext refusals: Int = 0) {
+        let dropped = lock.withLock { () -> NWConnection? in
+            let current = socket
+            socket = nil
+            refusalsLeft = refusals
+            return current
+        }
+        dropped?.cancel()
     }
 
     func start() async throws -> UInt16 {
@@ -258,7 +275,15 @@ final class SyncPlayWireServer: @unchecked Sendable {
             head.headers["upgrade"]?.lowercased() == "websocket",
             let key = head.headers["sec-websocket-key"]
         {
-            if holdUpgrade {
+            let refuse = lock.withLock { () -> Bool in
+                attempts.append(.now)
+                guard refusalsLeft > 0 else { return false }
+                refusalsLeft -= 1
+                return true
+            }
+            if refuse {
+                respond(.empty, on: connection)
+            } else if holdUpgrade {
                 lock.withLock { pendingUpgrade = (key, connection) }
             } else {
                 upgrade(key: key, on: connection)

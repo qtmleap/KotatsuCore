@@ -33,14 +33,41 @@ final class DeviceProfileBuilderTests: XCTestCase {
     /// transcoded HEVC to H.264 for a device that decodes it in hardware, and
     /// capped the result at 1080p / 20 Mbps. Assert the shape of the bug, not
     /// only the fix, so a future `detect` rewrite cannot quietly restore it.
-    func testIOSIdentifiersDoNotFallThroughToUnknown() {
-        // iPad7,5 (A10) and iPhone11,8 (A12) are the oldest hardware iOS 17 admits.
-        for identifier in ["iPad7,5", "iPad14,3", "iPhone11,8", "iPhone17,1"] {
+    ///
+    /// The limits are literals on purpose: reading them back from the detected
+    /// generation would let an iPad misdetected as an iPhone (80 vs 20 Mbps)
+    /// agree with itself.
+    func testIOSIdentifiersMapToTheirExactGenerationAndLimits() throws {
+        let iPad = (generation: DeviceGeneration.iPad, name: "iPad", bitrate: 80_000_000, width: "3840")
+        let iPhone = (
+            generation: DeviceGeneration.iPhone, name: "iPhone", bitrate: 20_000_000, width: "1920"
+        )
+        // iPad7,x (A10) and iPhone11,x (A12) are the oldest hardware iOS 17 admits.
+        let expectations = [
+            ("iPad7,5", iPad), ("iPad7,6", iPad), ("iPad7,11", iPad), ("iPad7,12", iPad),
+            ("iPad14,3", iPad),
+            ("iPhone11,2", iPhone), ("iPhone11,4", iPhone), ("iPhone11,6", iPhone),
+            ("iPhone11,8", iPhone), ("iPhone17,1", iPhone),
+        ]
+        for (identifier, expected) in expectations {
             let generation = DeviceGenerationDetector.detect(identifier: identifier)
-            if case .unknown = generation {
-                XCTFail("\(identifier) fell through to .unknown — HEVC would be disabled")
-            }
+            XCTAssertEqual(generation, expected.generation, identifier)
             XCTAssertTrue(generation.supportsHEVC, "\(identifier) must advertise HEVC")
+
+            let builder = DeviceProfileBuilder(generation: generation, hardwareHEVC: true)
+            XCTAssertEqual(builder.deviceName, expected.name, identifier)
+
+            let profile = builder.build()
+            XCTAssertEqual(profile["MaxStreamingBitrate"] as? Int, expected.bitrate, identifier)
+            XCTAssertEqual(profile["MaxStaticBitrate"] as? Int, expected.bitrate, identifier)
+
+            let codecProfiles = try XCTUnwrap(profile["CodecProfiles"] as? [[String: Any]])
+            XCTAssertEqual(codecProfiles.map { $0["Codec"] as? String }, ["h264", "hevc"], identifier)
+            for codecProfile in codecProfiles {
+                let conditions = try XCTUnwrap(codecProfile["Conditions"] as? [[String: Any]])
+                let width = conditions.first { ($0["Property"] as? String) == "Width" }
+                XCTAssertEqual(width?["Value"] as? String, expected.width, identifier)
+            }
         }
     }
 
@@ -221,6 +248,36 @@ final class DeviceProfileBuilderTests: XCTestCase {
     func testExplicitDeviceNameOverridesTheDefault() {
         let builder = DeviceProfileBuilder(generation: .iPad, hardwareHEVC: true, deviceName: "Devon の iPad")
         XCTAssertEqual(builder.deviceName, "Devon の iPad")
+    }
+
+    /// Every generation must send the same top-level schema; only values differ.
+    /// The key list is a literal so a dropped or misspelled key fails here.
+    func testEveryGenerationBuildsTheSameTopLevelKeys() {
+        let expected: Set<String> = [
+            "Name", "MaxStreamingBitrate", "MaxStaticBitrate", "MusicStreamingTranscodingBitrate",
+            "TimelineOffsetSeconds", "TranscodingProfiles", "DirectPlayProfiles",
+            "ContainerProfiles", "CodecProfiles", "SubtitleProfiles", "ResponseProfiles",
+        ]
+        let bitrates: [(DeviceGeneration, Int)] = [
+            (.appleTVHD, 20_000_000), (.appleTV4K, 80_000_000), (.iPad, 80_000_000),
+            (.iPhone, 20_000_000),
+        ]
+        for (generation, bitrate) in bitrates {
+            let profile = DeviceProfileBuilder(generation: generation, hardwareHEVC: true).build()
+            XCTAssertEqual(Set(profile.keys), expected, "\(generation)")
+            XCTAssertEqual(profile["MaxStreamingBitrate"] as? Int, bitrate, "\(generation)")
+            XCTAssertEqual(profile["MaxStaticBitrate"] as? Int, bitrate, "\(generation)")
+        }
+    }
+
+    func testApplicationVersionDefaultsToTheHostBundleVersion() {
+        let bundled =
+            Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        XCTAssertEqual(
+            DeviceProfileBuilder(generation: .iPad).applicationVersion, bundled ?? "1.0.0")
+        XCTAssertEqual(
+            DeviceProfileBuilder(generation: .iPad, applicationVersion: "9.8.7").applicationVersion,
+            "9.8.7")
     }
 
     // MARK: - Subtitle profiles

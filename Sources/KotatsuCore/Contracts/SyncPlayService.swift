@@ -30,4 +30,18 @@ public protocol SyncPlayService: Sendable {
 
     /// Tell the group to stop playback entirely.
     func stopGroup() async
+
+    /// Drop the event transport and any pending reconnect without leaving the
+    /// group. The next group request opens it again.
+    func disconnect() async
+
+    /// Permanently tear the service down when its owner replaces it: closes
+    /// the transport, forgets the group and finishes `events`. Local only; it
+    /// does not leave the group on the server.
+    func shutdown() async
+}
+
+extension SyncPlayService {
+    public func disconnect() async {}
+    public func shutdown() async {}
 }

@@ -9,6 +9,7 @@ final class ScriptedHTTPServer: @unchecked Sendable {
         let method: String
         let path: String
         let headers: [String: String]
+        var body: Data = Data()
     }
     struct Response: Sendable {
         var status: Int = 200
@@ -126,7 +127,13 @@ final class ScriptedHTTPServer: @unchecked Sendable {
                 headers[parts[0].lowercased()] = parts[1].trimmingCharacters(in: .whitespaces)
             }
         }
-        return Request(method: String(first[0]), path: String(first[1]), headers: headers)
+        // Wait for the whole body so the log never holds a partial payload.
+        let length = Int(headers["content-length"] ?? "") ?? 0
+        let body = data[end.upperBound...]
+        guard body.count >= length else { return nil }
+        return Request(
+            method: String(first[0]), path: String(first[1]), headers: headers,
+            body: Data(body.prefix(length)))
     }
 
     private func respond(_ request: Request, on connection: NWConnection) {

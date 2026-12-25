@@ -65,14 +65,14 @@ public struct JellyfinPlaybackService: PlaybackService {
         let playSessionId = response.playSessionId ?? UUID().uuidString
 
         let streamURL: URL
-        let isTranscoded: Bool
+        let playMethod: PlaybackPlayMethod
         switch selection.route {
         case .directPlay:
             streamURL = try directPlayURL(itemId: itemId, sourceId: source.id, playSessionId: playSessionId)
-            isTranscoded = false
+            playMethod = .directPlay
         case .transcode(let transcodingURL):
             streamURL = try composeTranscodeURL(transcodingURL)
-            isTranscoded = true
+            playMethod = .transcode
         case .directStream:
             streamURL = try directPlayURL(
                 itemId: itemId,
@@ -80,7 +80,7 @@ public struct JellyfinPlaybackService: PlaybackService {
                 playSessionId: playSessionId,
                 staticStream: false
             )
-            isTranscoded = false
+            playMethod = .directStream
         }
 
         return PlaybackSession(
@@ -88,11 +88,12 @@ public struct JellyfinPlaybackService: PlaybackService {
             itemId: itemId,
             mediaSourceId: source.id,
             streamURL: streamURL,
-            isTranscoded: isTranscoded,
+            isTranscoded: playMethod == .transcode,
             audioTracks: source.audioStreams.map { $0.toAudio() },
             subtitleTracks: source.subtitleStreams.map { $0.toSubtitle() },
             playSessionId: playSessionId,
-            startPositionSeconds: startPositionSeconds
+            startPositionSeconds: startPositionSeconds,
+            playMethod: playMethod
         )
     }
 
@@ -124,7 +125,9 @@ public struct JellyfinPlaybackService: PlaybackService {
 
     private func directPlayURL(itemId: String, sourceId: String, playSessionId: String, staticStream: Bool = true) throws -> URL {
         guard let token = http.accessToken else { throw JellyfinAPIError.unauthorized }
-        var comps = URLComponents(url: http.server.url, resolvingAgainstBaseURL: false)!
+        guard var comps = URLComponents(url: http.server.url, resolvingAgainstBaseURL: false) else {
+            throw JellyfinAPIError.invalidURL
+        }
         var basePath = http.server.url.path
         if basePath.hasSuffix("/") { basePath.removeLast() }
         comps.path = basePath + "/Videos/\(itemId)/stream"
@@ -142,29 +145,51 @@ public struct JellyfinPlaybackService: PlaybackService {
         return url
     }
 
-    private func composeTranscodeURL(_ transcodingUrl: String) throws -> URL {
+    func composeTranscodeURL(_ transcodingUrl: String) throws -> URL {
         // TranscodingUrl is server-relative (starts with "/videos/...").
         // Absolute URLs are rare but supported.
         if transcodingUrl.lowercased().hasPrefix("http") {
             guard let url = URL(string: transcodingUrl) else { throw JellyfinAPIError.invalidURL }
             return url
         }
-        var basePath = http.server.url.path
-        if basePath.hasSuffix("/") { basePath.removeLast() }
-        var url = http.server.url
-        // Preserve query string from transcodingUrl.
-        let combined = basePath + (transcodingUrl.hasPrefix("/") ? transcodingUrl : "/" + transcodingUrl)
-        var comps = URLComponents(url: url, resolvingAgainstBaseURL: false)!
-        // Split path and query.
-        if let qIndex = combined.firstIndex(of: "?") {
-            comps.path = String(combined[..<qIndex])
-            comps.percentEncodedQuery = String(combined[combined.index(after: qIndex)...])
-        } else {
-            comps.path = combined
+        guard var comps = URLComponents(url: http.server.url, resolvingAgainstBaseURL: false) else {
+            throw JellyfinAPIError.invalidURL
         }
-        guard let composed = comps.url else { throw JellyfinAPIError.invalidURL }
-        url = composed
+        var basePath = comps.percentEncodedPath
+        if basePath.hasSuffix("/") { basePath.removeLast() }
+        let parts = transcodingUrl.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
+        let path = String(parts[0])
+        // The `percentEncoded*` setters trap on a character that is illegal in
+        // that component, so escape whatever the server left raw first.
+        comps.percentEncodedPath =
+            basePath + Self.escapingInvalid(
+                path.hasPrefix("/") ? path : "/" + path, allowed: .urlPathAllowed)
+        comps.percentEncodedQuery =
+            parts.count > 1
+            ? Self.escapingInvalid(String(parts[1]), allowed: .urlQueryAllowed) : nil
+        comps.fragment = nil
+        guard let url = comps.url else { throw JellyfinAPIError.invalidURL }
         return url
+    }
+
+    /// Percent-encodes everything outside `allowed` while keeping valid `%XX`
+    /// escapes as they are, so an already-encoded string is not encoded twice.
+    private static func escapingInvalid(_ raw: String, allowed: CharacterSet) -> String {
+        let bytes = Array(raw.utf8)
+        func isHexDigit(at index: Int) -> Bool {
+            index < bytes.count && Character(UnicodeScalar(bytes[index])).isHexDigit
+        }
+        var out = ""
+        for (i, byte) in bytes.enumerated() {
+            let scalar = UnicodeScalar(byte)
+            let isEscape = scalar == "%" && isHexDigit(at: i + 1) && isHexDigit(at: i + 2)
+            if isEscape || (scalar.isASCII && allowed.contains(scalar)) {
+                out.unicodeScalars.append(scalar)
+            } else {
+                out += String(format: "%%%02X", Int(byte))
+            }
+        }
+        return out
     }
 
     // MARK: - Reporting
@@ -176,7 +201,7 @@ public struct JellyfinPlaybackService: PlaybackService {
             playSessionId: session.playSessionId,
             audioStreamIndex: nil,
             subtitleStreamIndex: nil,
-            playMethod: session.isTranscoded ? "Transcode" : "DirectPlay",
+            playMethod: session.playMethod.rawValue,
             canSeek: true,
             positionTicks: Int64(session.startPositionSeconds * 10_000_000)
         )
@@ -195,7 +220,7 @@ public struct JellyfinPlaybackService: PlaybackService {
             positionTicks: Int64(positionSeconds * 10_000_000),
             isPaused: isPaused,
             isMuted: false,
-            playMethod: session.isTranscoded ? "Transcode" : "DirectPlay",
+            playMethod: session.playMethod.rawValue,
             canSeek: true,
             eventName: "TimeUpdate"
         )

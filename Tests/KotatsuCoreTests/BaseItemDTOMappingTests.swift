@@ -1,0 +1,125 @@
+import XCTest
+
+@testable import KotatsuCore
+
+final class BaseItemDTOMappingTests: XCTestCase {
+    private func makeServer(_ url: String) throws -> Server {
+        Server(id: "s", name: "s", url: try XCTUnwrap(URL(string: url)))
+    }
+
+    /// `URL` accepts this through its data initializer but `URLComponents`
+    /// cannot parse it, which is what the old force-unwraps crashed on.
+    private func makeUnparsableServer() throws -> Server {
+        let url = try XCTUnwrap(
+            URL(dataRepresentation: Data("http://[::1".utf8), relativeTo: nil))
+        XCTAssertNil(URLComponents(url: url, resolvingAgainstBaseURL: false))
+        return Server(id: "s", name: "s", url: url)
+    }
+
+    private func item(_ json: String) throws -> BaseItemDTO {
+        try JellyfinJSON.decoder.decode(BaseItemDTO.self, from: Data(json.utf8))
+    }
+
+    private static func tiles(width: Int) -> String {
+        #"{"Width":\#(width),"Height":180,"TileWidth":10,"TileHeight":10,"#
+            + #""ThumbnailCount":42,"Interval":10000,"Bandwidth":1}"#
+    }
+
+    // MARK: - Invalid server URL
+
+    func testUnparsableServerURLYieldsNilURLs() throws {
+        let bad = try makeUnparsableServer()
+        let dto = try item(
+            """
+            {"Id":"e","Type":"Episode","ImageTags":{"Primary":"p"},"SeriesId":"s",
+             "SeriesPrimaryImageTag":"sp","ParentLogoItemId":"s","ParentLogoImageTag":"sl",
+             "Trickplay":{"m":{"320":\(Self.tiles(width: 320))}}}
+            """)
+        XCTAssertNil(dto.imageURL(kind: "Primary", server: bad))
+        XCTAssertNil(dto.seriesPrimaryImageURL(server: bad))
+        XCTAssertNil(dto.parentLogoImageURL(server: bad))
+        let info = try XCTUnwrap(dto.preferredTrickplay())
+        XCTAssertNil(dto.trickplayTileBaseURL(info: info, server: bad))
+
+        let mapped = dto.toMediaItem(server: bad)
+        XCTAssertEqual(mapped.id, "e")
+        XCTAssertNil(mapped.posterURL)
+    }
+
+    func testSearchHintWithUnparsableServerURLKeepsTheItemWithoutPoster() throws {
+        let hint = try JellyfinJSON.decoder.decode(
+            SearchHintDTO.self,
+            from: Data(#"{"ItemId":"m","Name":"N","Type":"Movie","PrimaryImageTag":"t"}"#.utf8))
+        let mapped = try XCTUnwrap(hint.toMediaItem(server: makeUnparsableServer()))
+        XCTAssertEqual(mapped.title, "N")
+        XCTAssertNil(mapped.posterURL)
+
+        let good = try XCTUnwrap(hint.toMediaItem(server: makeServer("https://h/jf/")))
+        XCTAssertEqual(good.posterURL?.path, "/jf/Items/m/Images/Primary")
+    }
+
+    // MARK: - Trickplay
+
+    /// 1280 sorts before 320 as a string, so this also catches comparing widths
+    /// lexicographically.
+    func testPreferredTrickplayUsesPrimarySourceAndWidestVariant() throws {
+        let dto = try item(
+            """
+            {"Id":"i","MediaSources":[{"Id":"primary"},{"Id":"other"}],
+             "Trickplay":{
+               "other":{"3840":\(Self.tiles(width: 3840))},
+               "primary":{"320":\(Self.tiles(width: 320)),"1280":\(Self.tiles(width: 1280))}}}
+            """)
+        let info = try XCTUnwrap(dto.preferredTrickplay())
+        XCTAssertEqual(info.mediaSourceId, "primary")
+        XCTAssertEqual(info.width, 1280)
+        XCTAssertEqual(info.tileCount, 42)
+    }
+
+    func testPreferredTrickplayFallsBackAndHandlesEmpty() throws {
+        let fallback = try item(
+            """
+            {"Id":"i","MediaSources":[{"Id":"missing"}],
+             "Trickplay":{"only":{"320":\(Self.tiles(width: 320))}}}
+            """)
+        XCTAssertEqual(fallback.preferredTrickplay()?.mediaSourceId, "only")
+        XCTAssertNil(try item(#"{"Id":"i","Trickplay":{}}"#).preferredTrickplay())
+        XCTAssertNil(try item(#"{"Id":"i","Trickplay":{"m":{}}}"#).preferredTrickplay())
+        XCTAssertNil(try item(#"{"Id":"i"}"#).preferredTrickplay())
+    }
+
+    // MARK: - Episode artwork
+
+    func testEpisodePrefersParentSeriesPosterAndLogo() throws {
+        let mapped = try item(
+            """
+            {"Id":"ep","Type":"Episode","ImageTags":{"Primary":"still"},"SeriesId":"series",
+             "SeriesPrimaryImageTag":"poster","ParentLogoItemId":"logo-owner",
+             "ParentLogoImageTag":"logo"}
+            """
+        ).toMediaItem(server: makeServer("https://h/jf"))
+
+        XCTAssertEqual(mapped.posterURL?.path, "/jf/Items/series/Images/Primary")
+        XCTAssertEqual(query(mapped.posterURL)["tag"], "poster")
+        XCTAssertEqual(mapped.logoURL?.path, "/jf/Items/logo-owner/Images/Logo")
+        XCTAssertEqual(query(mapped.logoURL)["tag"], "logo")
+        XCTAssertEqual(query(mapped.logoURL)["format"], "Png")
+        // The episode's own Primary is its still frame.
+        XCTAssertEqual(mapped.thumbURL?.path, "/jf/Items/ep/Images/Primary")
+        XCTAssertEqual(query(mapped.thumbURL)["tag"], "still")
+    }
+
+    func testEpisodeWithoutParentArtworkUsesItsOwnPrimary() throws {
+        let mapped = try item(
+            #"{"Id":"ep","Type":"Episode","ImageTags":{"Primary":"still"},"SeriesId":"series"}"#
+        ).toMediaItem(server: makeServer("https://h"))
+        XCTAssertEqual(mapped.posterURL?.path, "/Items/ep/Images/Primary")
+        XCTAssertNil(mapped.logoURL)
+    }
+
+    private func query(_ url: URL?) -> [String: String] {
+        let items =
+            url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?.queryItems ?? []
+        return Dictionary(items.map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { a, _ in a })
+    }
+}

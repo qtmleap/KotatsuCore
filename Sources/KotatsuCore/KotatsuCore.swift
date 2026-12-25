@@ -6,6 +6,8 @@ public struct ServiceContainer: Sendable {
     public let playback: any PlaybackService
     public let syncPlay: any SyncPlayService
     public let system: any SystemService
+    /// Set only for real backends; mocks have no HTTP cache.
+    private var http: JellyfinHTTPClient?
 
     public init(
         auth: any AuthService,
@@ -19,6 +21,13 @@ public struct ServiceContainer: Sendable {
         self.playback = playback
         self.syncPlay = syncPlay
         self.system = system
+        self.http = nil
+    }
+
+    /// Drops every API response cached by this container's HTTP client. Call
+    /// when the signed-in account changes. No-op for mocks.
+    public func clearHTTPCache() {
+        http?.clearCache()
     }
 
     public static func mock() -> ServiceContainer {
@@ -38,19 +47,24 @@ public struct ServiceContainer: Sendable {
     /// As a side effect, applies the current auth context to Kingfisher's
     /// shared downloader so `/Users/{id}/Images/Primary` and friends are
     /// fetched with the same `Authorization` header as the API client.
+    ///
+    /// `onUnauthorized` runs, on an arbitrary queue, each time the server
+    /// answers a request that carried a token with 401.
     public static func real(
         server: Server,
         accessToken: String,
         userId: String,
-        deviceProfileBuilder: DeviceProfileBuilder = DeviceProfileBuilder()
+        deviceProfileBuilder: DeviceProfileBuilder = DeviceProfileBuilder(),
+        onUnauthorized: (@Sendable () -> Void)? = nil
     ) -> ServiceContainer {
         let http = JellyfinHTTPClient(
             server: server,
             accessToken: accessToken,
             userId: userId
         )
+        http.setOnUnauthorized(onUnauthorized)
         configureKingfisher(for: http)
-        return ServiceContainer(
+        var container = ServiceContainer(
             auth: JellyfinAuthService(http: http),
             media: JellyfinMediaService(http: http),
             playback: JellyfinPlaybackService(
@@ -58,23 +72,28 @@ public struct ServiceContainer: Sendable {
             syncPlay: JellyfinSyncPlayService(http: http),
             system: JellyfinSystemService(http: http)
         )
+        container.http = http
+        return container
     }
 
     /// Real backend for the sign-in flow, before we have a token. Only the
     /// `auth` service is usable until a user completes Quick Connect.
     public static func realDiscovery() -> ServiceContainer {
-        let placeholderServer = Server(id: "", name: "", url: URL(string: "about:blank")!)
+        let placeholderURL = URL(string: "about:blank") ?? URL(fileURLWithPath: "/")
+        let placeholderServer = Server(id: "", name: "", url: placeholderURL)
         let http = JellyfinHTTPClient(server: placeholderServer)
         // No credentials yet — reset Kingfisher to anonymous mode so a stale
         // token from a previous session can't slip into fresh requests.
         JellyfinKingfisher.configure(auth: nil)
-        return ServiceContainer(
+        var container = ServiceContainer(
             auth: JellyfinAuthService(http: http),
             media: JellyfinMediaService(http: http),
             playback: JellyfinPlaybackService(http: http),
             syncPlay: JellyfinSyncPlayService(http: http),
             system: JellyfinSystemService(http: http)
         )
+        container.http = http
+        return container
     }
 
     private static func configureKingfisher(for http: JellyfinHTTPClient) {
