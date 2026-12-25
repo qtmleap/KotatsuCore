@@ -21,7 +21,7 @@ extension JellyfinSyncPlayService {
         return lower
     }
 
-    private static func isZeroGuid(_ id: String) -> Bool {
+    static func isZeroGuid(_ id: String) -> Bool {
         let key = normalizedId(id)
         return key.count == 32 && key.allSatisfy { $0 == "0" }
     }
@@ -63,6 +63,7 @@ extension JellyfinSyncPlayService {
             logger.debug("Foreign-group SyncPlay command ignored")
             return
         }
+        confirmProvisionalGroup(scope: cmd.groupId)
         AppLogger.info("SyncPlay WS SendCommand: \(kind.rawValue)")
         eventContinuation.yield(
             .command(
@@ -91,6 +92,9 @@ extension JellyfinSyncPlayService {
         let outerGroupId = update["GroupId"] as? String
 
         AppLogger.info("SyncPlay WS GroupUpdate: \(type)")
+        if ["UserJoined", "UserLeft", "PlayQueue", "StateUpdate"].contains(type) {
+            confirmProvisionalGroup(scope: outerGroupId)
+        }
         switch type {
         case "GroupJoined":
             guard let dto = Self.decodeObject(SyncPlayGroupInfoDTO.self, from: update["Data"]),
@@ -111,6 +115,10 @@ extension JellyfinSyncPlayService {
             _currentGroup = group
             eventContinuation.yield(.groupChanged(group))
         case "GroupLeft", "NotInGroup", "GroupDoesNotExist":
+            if type == "GroupDoesNotExist" {
+                noteJoinRefused(scope: outerGroupId)
+                if dropRefusedProvisionalGroup(scope: outerGroupId) { return }
+            }
             // Membership-ending (GroupLeft) or rejection (stale state).
             // Scoped to the current group; foreign ones are ignored.
             let scope = outerGroupId ?? (type == "GroupLeft" ? update["Data"] as? String : nil)
@@ -158,7 +166,10 @@ extension JellyfinSyncPlayService {
                 logger.debug("SyncPlay StateUpdate with malformed payload")
             }
         case "LibraryAccessDenied":
-            logger.warning("SyncPlay library access denied (diagnostic only)")
+            // Only ever answers a join, so it does not end a confirmed membership.
+            logger.warning("SyncPlay library access denied")
+            noteJoinRefused(scope: outerGroupId)
+            dropRefusedProvisionalGroup(scope: outerGroupId)
         default:
             logger.debug("Unsupported GroupUpdate type ignored")
         }

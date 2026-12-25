@@ -15,7 +15,11 @@ public enum StoredSessionStatus: Sendable, Equatable {
 public enum AccountStorageError: Error, Sendable, Equatable {
     /// The scoped Keychain item could not be written (or read back).
     case keychainWriteFailed
-    /// A raw-user-id overload matched accounts on more than one endpoint.
+    /// A token could not be deleted from the Keychain. The account is still
+    /// stored and usable, so removing it can be repeated.
+    case keychainDeletionFailed
+    /// A raw-user-id overload matched more than one stored account, counting
+    /// those whose profile is unreadable.
     case ambiguousUserId(String)
 }
 

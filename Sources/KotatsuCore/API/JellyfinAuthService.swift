@@ -235,9 +235,10 @@ public actor JellyfinAuthService: AuthService {
 
     public func signOut(userId: String) async throws {
         guard let account = try store.uniqueAccount(rawId: userId) else {
-            // Unknown id: only drop a stray legacy token that no stored
-            // account could own.
-            store.keychain.removeValue(forKey: JellyfinAccountStore.legacyTokenKey(rawId: userId))
+            // No readable account has this id: only drop a legacy token left
+            // under it. At most one unreadable profile could own that token,
+            // and it is the account this id asks to sign out.
+            try store.deleteCredential(JellyfinAccountStore.legacyTokenKey(rawId: userId))
             return
         }
         try await signOut(account)
@@ -246,8 +247,9 @@ public actor JellyfinAuthService: AuthService {
     public func signOut(_ account: StoredUser) async throws {
         // Remove exactly this local account and token first, synchronously,
         // so a same-account sign-in added while the remote logout is in
-        // flight can never be deleted by this call.
-        let removed = store.removeAccount(account)
+        // flight can never be deleted by this call. A failure leaves the
+        // account, the selection and the remote session as they were.
+        let removed = try store.removeAccount(account)
         if store.currentAccountKeyValue == account.accountKey {
             store.clearCurrent()
             selectionGeneration += 1
@@ -256,7 +258,7 @@ public actor JellyfinAuthService: AuthService {
             http.updateCredentials(accessToken: nil, userId: nil)
         }
         // Best effort: revoke exactly the captured token on its own server.
-        // Transport errors are ignored — signing out locally always succeeds.
+        // Transport errors are ignored — the token is gone from this device.
         if let removed, let token = removed.token {
             await discardSession(server: removed.account.server, accessToken: token)
         }

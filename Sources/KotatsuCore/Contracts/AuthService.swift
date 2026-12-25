@@ -34,7 +34,9 @@ public protocol AuthService: Sendable {
 
     /// Select exactly this account (by `accountKey`).
     func switchUser(_ account: StoredUser) async throws
-    /// Remove exactly this account and its token.
+    /// Remove exactly this account and its token. Throws, leaving the account
+    /// stored and selected, when its token cannot be deleted from this device.
+    /// An unreachable server is not a failure.
     func signOut(_ account: StoredUser) async throws
     func accessToken(for account: StoredUser) async -> String?
     /// Anonymous `GET /Users/Public`; carries no credentials and never

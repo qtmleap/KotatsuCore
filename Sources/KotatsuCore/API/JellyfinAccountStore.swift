@@ -29,6 +29,8 @@ struct JellyfinAccountStore {
     static let currentAccountKey = "app.jellyfin.tvos.currentAccountKey"
     static let storedUsersKey = "app.jellyfin.tvos.storedUsers"
     static let unownedLegacyKey = "app.jellyfin.tvos.quarantinedLegacyTokens"
+    /// `[Data]`: stored profiles that could not be decoded.
+    static let corruptUsersKey = "app.jellyfin.tvos.quarantinedStoredUsers"
 
     private static let lock = NSRecursiveLock()
 
@@ -55,11 +57,6 @@ struct JellyfinAccountStore {
         }
     }
 
-    private func loadUsers() -> [StoredUser] {
-        guard let data = defaults.data(forKey: Self.storedUsersKey) else { return [] }
-        return (try? JSONDecoder().decode([StoredUser].self, from: data)) ?? []
-    }
-
     func saveUsers(_ users: [StoredUser]) {
         if let data = try? JSONEncoder().encode(users) {
             defaults.set(data, forKey: Self.storedUsersKey)
@@ -73,11 +70,16 @@ struct JellyfinAccountStore {
     }
 
     /// The single stored account with this raw id; throws when several
-    /// endpoints share it, returns nil when none does.
+    /// endpoints share it or an unreadable profile does, returns nil when no
+    /// readable one does.
     func uniqueAccount(rawId: String) throws -> StoredUser? {
-        let matches = users().filter { $0.profile.id == rawId }
-        if matches.count > 1 { throw AccountStorageError.ambiguousUserId(rawId) }
-        return matches.first
+        try transaction {
+            let all = users()
+            if rawIdCounts(all)[rawId] ?? 0 > 1 {
+                throw AccountStorageError.ambiguousUserId(rawId)
+            }
+            return all.first { $0.profile.id == rawId }
+        }
     }
 
     /// Replaces the stored profile of exactly this account, if still stored.
@@ -126,20 +128,30 @@ struct JellyfinAccountStore {
 
     /// Removes exactly this account's row and token(s) and returns the token
     /// that was stored, so the caller can revoke it remotely afterwards.
-    func removeAccount(_ account: StoredUser) -> (account: StoredUser, token: String?)? {
-        transaction {
-            migrateLegacyTokens()
+    ///
+    /// Throws when the Keychain keeps a token. The row then stays, so that the
+    /// credential is never orphaned: the token copy in use is deleted last, and
+    /// the account remains usable and removable.
+    func removeAccount(_ account: StoredUser) throws -> (account: StoredUser, token: String?)? {
+        try transaction {
+            let unresolved = migrateLegacyTokens()
             var all = loadUsers()
             let key = account.accountKey
             guard let target = all.first(where: { $0.accountKey == key }) else {
-                removeToken(for: account)
+                try deleteCredential(Self.tokenKey(account))
                 return nil
             }
-            let token = self.token(for: target)
-            removeToken(for: target)
-            if all.filter({ $0.profile.id == target.profile.id }).count == 1 {
-                keychain.removeValue(forKey: Self.legacyTokenKey(rawId: target.profile.id))
+            // Migrating again could succeed this time and change which copy is
+            // in use, so the token and the order below share one result.
+            let token = self.token(for: target, unresolved: unresolved)
+            let rawId = target.profile.id
+            var credentials = [Self.tokenKey(target)]
+            if rawIdCounts(all)[rawId] == 1 {
+                // An unmigrated legacy token is the one in use; see `token(for:)`.
+                credentials.insert(
+                    Self.legacyTokenKey(rawId: rawId), at: unresolved.contains(rawId) ? 1 : 0)
             }
+            for key in credentials { try deleteCredential(key) }
             all.removeAll { $0.accountKey == key }
             saveUsers(all)
             return (target, token)
@@ -149,15 +161,14 @@ struct JellyfinAccountStore {
     // MARK: Current pointer
 
     func currentAccount() -> StoredUser? {
-        let all = users()
-        if let key = defaults.string(forKey: Self.currentAccountKey) {
-            return all.first { $0.accountKey == key }
+        transaction {
+            let all = users()
+            if let key = defaults.string(forKey: Self.currentAccountKey) {
+                return all.first { $0.accountKey == key }
+            }
+            guard let raw = defaults.string(forKey: Self.currentUserKey) else { return nil }
+            return try? uniqueAccount(rawId: raw)
         }
-        if let raw = defaults.string(forKey: Self.currentUserKey) {
-            let matches = all.filter { $0.profile.id == raw }
-            return matches.count == 1 ? matches[0] : nil
-        }
-        return nil
     }
 
     var currentAccountKeyValue: String? {
@@ -182,15 +193,17 @@ struct JellyfinAccountStore {
     /// unresolved, the legacy token (the newer write) is returned instead of
     /// losing it.
     func token(for account: StoredUser) -> String? {
-        transaction {
-            let unresolved = migrateLegacyTokens()
-            if unresolved.contains(account.profile.id),
-                let legacy = keychain.string(forKey: Self.legacyTokenKey(rawId: account.profile.id))
-            {
-                return legacy
-            }
-            return keychain.string(forKey: Self.tokenKey(account))
+        transaction { token(for: account, unresolved: migrateLegacyTokens()) }
+    }
+
+    /// The token in use according to a migration that has already run.
+    private func token(for account: StoredUser, unresolved: Set<String>) -> String? {
+        if unresolved.contains(account.profile.id),
+            let legacy = keychain.string(forKey: Self.legacyTokenKey(rawId: account.profile.id))
+        {
+            return legacy
         }
+        return keychain.string(forKey: Self.tokenKey(account))
     }
 
     /// Writes the scoped token. A successful Keychain write is authoritative:
@@ -200,8 +213,11 @@ struct JellyfinAccountStore {
         keychain.setString(token, forKey: Self.tokenKey(account))
     }
 
-    func removeToken(for account: StoredUser) {
-        keychain.removeValue(forKey: Self.tokenKey(account))
+    /// Deletes a Keychain item; one that does not exist counts as deleted.
+    func deleteCredential(_ key: String) throws {
+        guard keychain.removeValue(forKey: key) else {
+            throw AccountStorageError.keychainDeletionFailed
+        }
     }
 
     // MARK: Migration
@@ -235,7 +251,7 @@ struct JellyfinAccountStore {
     func migrateLegacyTokens() -> Set<String> {
         transaction {
             let all = loadUsers()
-            let counts = Dictionary(grouping: all, by: \.profile.id).mapValues(\.count)
+            let counts = rawIdCounts(all)
             let original = unownedDigests()
             var quarantine = original
             var unresolved = Set<String>()
@@ -277,9 +293,8 @@ struct JellyfinAccountStore {
             if defaults.string(forKey: Self.currentAccountKey) == nil,
                 let raw = defaults.string(forKey: Self.currentUserKey)
             {
-                let matches = all.filter { $0.profile.id == raw }
-                if matches.count == 1 {
-                    defaults.set(matches[0].accountKey, forKey: Self.currentAccountKey)
+                if counts[raw] == 1, let match = all.first(where: { $0.profile.id == raw }) {
+                    defaults.set(match.accountKey, forKey: Self.currentAccountKey)
                 }
             }
             return unresolved

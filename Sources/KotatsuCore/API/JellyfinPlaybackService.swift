@@ -84,22 +84,27 @@ public struct JellyfinPlaybackService: PlaybackService {
 
         let streamURL: URL
         let playMethod: PlaybackPlayMethod
+        let isSubtitleBurnedIn: Bool
         switch selection.route {
         case .directPlay:
             streamURL = try directPlayURL(
                 itemId: itemId, sourceId: source.id, playSessionId: playSessionId)
             playMethod = .directPlay
+            isSubtitleBurnedIn = false
         case .transcode(let transcodingURL):
             streamURL = try composeTranscodeURL(transcodingURL)
             playMethod = .transcode
+            isSubtitleBurnedIn = Self.burnsInSubtitle(streamURL)
         case .directStream:
             streamURL = try directPlayURL(
                 itemId: itemId,
                 sourceId: source.id,
                 playSessionId: playSessionId,
-                staticStream: false
+                staticStream: false,
+                trackQuery: directStreamTrackQuery(for: request, source: source)
             )
             playMethod = .directStream
+            isSubtitleBurnedIn = Self.burnsInSubtitle(streamURL)
         }
 
         return PlaybackSession(
@@ -115,7 +120,8 @@ public struct JellyfinPlaybackService: PlaybackService {
             playMethod: playMethod,
             selectedAudioTrackId: request.audioTrackId,
             selectedSubtitleTrackId: request.subtitleTrackId,
-            engine: request.engine
+            engine: request.engine,
+            isSubtitleBurnedIn: isSubtitleBurnedIn
         )
     }
 
@@ -151,8 +157,56 @@ public struct JellyfinPlaybackService: PlaybackService {
             status: 415, body: "No playable stream in PlaybackInfo response")
     }
 
+    /// The explicit track choices of a remuxed stream, which carries only the
+    /// tracks the server picks. Nothing is sent for a server default.
+    ///
+    /// `SubtitleMethod` is left out for a chosen subtitle: the server then burns
+    /// it in, the one delivery every progressive container and engine supports.
+    /// libVLC loads a subtitle with a delivery URL itself, so asking for it here
+    /// as well would show it twice. AVPlayer cannot, so it needs the burn-in.
+    private func directStreamTrackQuery(
+        for request: PlaybackRequest, source: MediaSourceDTO
+    ) -> [URLQueryItem] {
+        var items: [URLQueryItem] = []
+        if let audio = request.audioTrackId {
+            items.append(URLQueryItem(name: "AudioStreamIndex", value: String(audio)))
+        }
+        guard let subtitle = request.subtitleTrackId else { return items }
+        let isLoadedByPlayer =
+            request.engine == .vlcKit
+            && source.subtitleStreams.contains {
+                $0.index == subtitle && $0.deliveryUrl?.isEmpty == false
+            }
+        if !isLoadedByPlayer {
+            items.append(URLQueryItem(name: "SubtitleStreamIndex", value: String(subtitle)))
+        }
+        if subtitle < 0 {
+            items.append(URLQueryItem(name: "SubtitleMethod", value: "Drop"))
+        }
+        return items
+    }
+
+    /// Whether the server renders a subtitle into the video of this non-static
+    /// stream. The URL is what it acts on: it names the subtitle and its
+    /// delivery, also for one the server chose by default. Without a method,
+    /// progressive streams are burned in and HLS ones are not.
+    static func burnsInSubtitle(_ url: URL) -> Bool {
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        func value(_ name: String) -> String? {
+            items.last { $0.name.caseInsensitiveCompare(name) == .orderedSame }?.value
+        }
+        guard let index = value("SubtitleStreamIndex").flatMap({ Int($0) }), index >= 0 else {
+            return false
+        }
+        guard let method = value("SubtitleMethod"), !method.isEmpty else {
+            return url.pathExtension.lowercased() != "m3u8"
+        }
+        return method.caseInsensitiveCompare("Encode") == .orderedSame
+    }
+
     private func directPlayURL(
-        itemId: String, sourceId: String, playSessionId: String, staticStream: Bool = true
+        itemId: String, sourceId: String, playSessionId: String, staticStream: Bool = true,
+        trackQuery: [URLQueryItem] = []
     ) throws -> URL {
         guard let token = http.accessToken else { throw JellyfinAPIError.unauthorized }
         guard var comps = URLComponents(url: http.server.url, resolvingAgainstBaseURL: false) else {
@@ -170,7 +224,7 @@ public struct JellyfinPlaybackService: PlaybackService {
         if staticStream {
             items.append(URLQueryItem(name: "Static", value: "true"))
         }
-        comps.queryItems = items
+        comps.queryItems = items + trackQuery
         guard let url = comps.url else { throw JellyfinAPIError.invalidURL }
         return url
     }

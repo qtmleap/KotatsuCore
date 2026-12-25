@@ -51,6 +51,9 @@ public struct PlaybackSession: Sendable, Codable, Identifiable, Hashable {
     public let selectedSubtitleTrackId: Int?
     /// The engine the stream was resolved for. Another one may not play it.
     public let engine: DeviceProfileEngine
+    /// Whether the server renders a subtitle into the video of this stream. It
+    /// is then always visible and is not a track the player can select.
+    public let isSubtitleBurnedIn: Bool
 
     /// `playMethod` defaults to what `isTranscoded` implies.
     public init(
@@ -66,7 +69,8 @@ public struct PlaybackSession: Sendable, Codable, Identifiable, Hashable {
         playMethod: PlaybackPlayMethod? = nil,
         selectedAudioTrackId: Int? = nil,
         selectedSubtitleTrackId: Int? = nil,
-        engine: DeviceProfileEngine = .avPlayer
+        engine: DeviceProfileEngine = .avPlayer,
+        isSubtitleBurnedIn: Bool = false
     ) {
         self.id = id
         self.itemId = itemId
@@ -81,10 +85,11 @@ public struct PlaybackSession: Sendable, Codable, Identifiable, Hashable {
         self.selectedAudioTrackId = selectedAudioTrackId
         self.selectedSubtitleTrackId = selectedSubtitleTrackId
         self.engine = engine
+        self.isSubtitleBurnedIn = isSubtitleBurnedIn
     }
 
     /// Accepts sessions encoded before `playMethod`, the selected
-    /// tracks or `engine` existed.
+    /// tracks, `engine` or `isSubtitleBurnedIn` existed.
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.init(
@@ -101,7 +106,9 @@ public struct PlaybackSession: Sendable, Codable, Identifiable, Hashable {
             selectedAudioTrackId: try c.decodeIfPresent(Int.self, forKey: .selectedAudioTrackId),
             selectedSubtitleTrackId: try c.decodeIfPresent(
                 Int.self, forKey: .selectedSubtitleTrackId),
-            engine: try c.decodeIfPresent(DeviceProfileEngine.self, forKey: .engine) ?? .avPlayer
+            engine: try c.decodeIfPresent(DeviceProfileEngine.self, forKey: .engine) ?? .avPlayer,
+            isSubtitleBurnedIn: try c.decodeIfPresent(Bool.self, forKey: .isSubtitleBurnedIn)
+                ?? false
         )
     }
 }

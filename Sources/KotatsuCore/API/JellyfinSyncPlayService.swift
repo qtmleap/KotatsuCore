@@ -20,8 +20,13 @@ public actor JellyfinSyncPlayService: SyncPlayService {
             {
                 hasGroupActionOnCurrentSocket = false
             }
+            // Whatever replaces a provisional group is better informed.
+            provisionalEpoch = nil
         }
     }
+    /// The epoch of the join behind `_currentGroup` while the server has not
+    /// confirmed it. See `joinGroup`.
+    var provisionalEpoch: UInt64?
     /// True once a group REST action was dispatched while a group was cached
     /// and the current socket was allocated. Only then may a zero-GUID
     /// `NotInGroup` be read as rejecting the cached group. Known limit: an
@@ -55,6 +60,9 @@ public actor JellyfinSyncPlayService: SyncPlayService {
     /// Counts `GroupJoined` frames, so that a join can tell whether the server
     /// moved us elsewhere while it was awaiting a response.
     var groupJoinedCount: UInt64 = 0
+    /// Counts frames that refuse a join, which the server answers with 204 too,
+    /// by normalized group id; "" if the frame names none. See `joinRefusedCount(for:)`.
+    var joinRefusedCounts: [String: UInt64] = [:]
 
     let urlSession: URLSession
     let reconnectDelays: [Duration]
@@ -155,40 +163,6 @@ public actor JellyfinSyncPlayService: SyncPlayService {
     }
 
     // MARK: - Group management
-
-    public func availableGroups() async throws -> [SyncPlayGroup] {
-        // Piggy-back on the periodic /List poll to keep the WebSocket alive.
-        // Jellyfin's group broadcast targets the SessionIds that were
-        // registered when /SyncPlay/Join arrived; if our WS wasn't already
-        // connected at that moment the server may not associate later WS
-        // traffic with the group, and we'd silently miss every
-        // SyncPlayGroupUpdate. Opening the socket up-front avoids that
-        // ordering trap. A poll must not cut a pending backoff short, though.
-        ensureSocketConnected(cancelPendingReconnect: false)
-        let groups = try await http.send(SyncPlayListRequest())
-        return groups.map { $0.toDomain() }
-    }
-
-    public func joinGroup(id: String) async throws {
-        let epoch = beginMembershipChange()
-        let priorJoinedCount = groupJoinedCount
-        hasGroupActionOnCurrentSocket = false
-        _ = try await http.send(SyncPlayJoinRequest(groupId: id))
-        guard commitMembershipChange(epoch) else { return }
-        let groups = try await availableGroups()
-        guard membershipEpoch == epoch else { return }
-        // `GroupJoined` frames arrive in the order the server applied them. If
-        // one came in meanwhile and we are not in this group, it was overtaken.
-        let isOvertaken =
-            groupJoinedCount != priorJoinedCount
-            && _currentGroup.map { Self.normalizedId($0.id) } != Self.normalizedId(id)
-        if !isOvertaken, let group = groups.first(where: { $0.id == id }) {
-            _currentGroup = group
-            eventContinuation.yield(.groupChanged(group))
-        }
-        ensureSocketConnected()
-        scheduleClockSync()
-    }
 
     public func leaveGroup() async throws {
         let epoch = beginMembershipChange()
