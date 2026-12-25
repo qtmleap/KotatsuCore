@@ -16,6 +16,14 @@ struct LibraryPageRequest: JFRequest {
         self.page = page
     }
 
+    /// Jellyfin applies every listed filter; nil omits the parameter.
+    private var filters: String? {
+        let active = [
+            page.unplayedOnly ? "IsUnplayed" : nil, page.favoritesOnly ? "IsFavorite" : nil,
+        ].compactMap { $0 }
+        return active.isEmpty ? nil : active.joined(separator: ",")
+    }
+
     var path: String { "/Users/\(userId)/Items" }
     var query: [String: String?] {
         [
@@ -26,7 +34,7 @@ struct LibraryPageRequest: JFRequest {
             "SortBy": page.sort.sortBy,
             "SortOrder": page.sort.sortOrder,
             "Genres": page.genre,
-            "Filters": page.unplayedOnly ? "IsUnplayed" : nil,
+            "Filters": filters,
             // Paging needs the total; never turn it off here.
             "EnableTotalRecordCount": "true",
             "Fields": baseListFields,

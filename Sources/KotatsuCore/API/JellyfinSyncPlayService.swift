@@ -43,11 +43,25 @@ public actor JellyfinSyncPlayService: SyncPlayService {
     var clockEstimator = SyncPlayClockEstimator()
     /// Non-nil only while a background clock measurement is running.
     var clockSyncTask: Task<Void, Never>?
+    /// Non-nil only while `createGroup` is in flight and nothing newer took over.
+    var pendingCreation: SyncPlayPendingCreation?
+    /// The newest membership change that took effect. Every create, join, leave,
+    /// disconnect and shutdown carries its own epoch and may publish its outcome
+    /// only while that epoch is still this one.
+    var membershipEpoch: UInt64 = 0
+    /// The last epoch handed out. Runs ahead of `membershipEpoch` while a change
+    /// awaits the server, so that one which fails supersedes nothing.
+    var lastIssuedMembershipEpoch: UInt64 = 0
+    /// Counts `GroupJoined` frames, so that a join can tell whether the server
+    /// moved us elsewhere while it was awaiting a response.
+    var groupJoinedCount: UInt64 = 0
 
     let urlSession: URLSession
     let reconnectDelays: [Duration]
     let keepAliveInterval: Duration
     let sendKeepAlive: KeepAliveSender
+    /// How long a creation answered with 204 waits for its `GroupJoined`.
+    let groupJoinedGrace: Duration
 
     let eventContinuation: AsyncStream<SyncPlayEvent>.Continuation
     public nonisolated let events: AsyncStream<SyncPlayEvent>
@@ -66,19 +80,21 @@ public actor JellyfinSyncPlayService: SyncPlayService {
             sendKeepAlive: { try await $0.send(.string(#"{"MessageType":"KeepAlive"}"#)) })
     }
 
-    /// Keepalive-injecting initializer for transport tests.
+    /// Timing- and keepalive-injecting initializer for transport tests.
     init(
         http: JellyfinHTTPClient,
         urlSession: URLSession,
         reconnectDelays: [Duration],
         keepAliveInterval: Duration,
-        sendKeepAlive: @escaping KeepAliveSender
+        sendKeepAlive: @escaping KeepAliveSender,
+        groupJoinedGrace: Duration = .seconds(3)
     ) {
         self.http = http
         self.urlSession = urlSession
         self.reconnectDelays = reconnectDelays
         self.keepAliveInterval = keepAliveInterval
         self.sendKeepAlive = sendKeepAlive
+        self.groupJoinedGrace = groupJoinedGrace
         let (events, continuation) = AsyncStream<SyncPlayEvent>.makeStream()
         self.events = events
         self.eventContinuation = continuation
@@ -96,11 +112,14 @@ public actor JellyfinSyncPlayService: SyncPlayService {
     // MARK: - Lifecycle
 
     public func disconnect() async {
+        // A change still in flight must not reopen the transport afterwards.
+        commitMembershipChange(beginMembershipChange())
         disconnectSocket()
     }
 
     public func shutdown() async {
         guard !isShutDown else { return }
+        commitMembershipChange(beginMembershipChange())
         isShutDown = true
         clockSyncTask?.cancel()
         disconnectSocket()
@@ -111,6 +130,29 @@ public actor JellyfinSyncPlayService: SyncPlayService {
     // MARK: - Public state
 
     public var currentGroup: SyncPlayGroup? { _currentGroup }
+
+    // MARK: - Membership epoch
+
+    /// Call when a membership change starts, before its first suspension.
+    func beginMembershipChange() -> UInt64 {
+        lastIssuedMembershipEpoch += 1
+        return lastIssuedMembershipEpoch
+    }
+
+    /// Call once a change took effect. Supersedes every older one, including a
+    /// creation still trying to identify its group.
+    /// - Returns: false when a newer change already took effect or the service was
+    ///   shut down; the caller then neither touches the membership nor emits.
+    @discardableResult
+    func commitMembershipChange(_ epoch: UInt64) -> Bool {
+        guard !isShutDown, epoch > membershipEpoch else { return false }
+        membershipEpoch = epoch
+        if let creation = pendingCreation, creation.epoch < epoch {
+            pendingCreation = nil
+            creation.graceTask?.cancel()
+        }
+        return true
+    }
 
     // MARK: - Group management
 
@@ -127,49 +169,20 @@ public actor JellyfinSyncPlayService: SyncPlayService {
         return groups.map { $0.toDomain() }
     }
 
-    public func createGroup(name: String) async throws -> SyncPlayGroup {
-        hasGroupActionOnCurrentSocket = false
-        // Snapshot the group list BEFORE creation so the 204 branch has a way
-        // to identify the freshly-created group (see fallback below).
-        let priorIds = Set(((try? await http.send(SyncPlayListRequest())) ?? []).map(\.groupId))
-
-        let response = try await http.send(SyncPlayNewGroupRequest(groupName: name))
-
-        let dto: SyncPlayGroupInfoDTO
-        if let response {
-            // Happy path — server returned 200 with the GroupInfoDto.
-            dto = response
-        } else {
-            // 204 fallback: server confirmed creation but didn't hand us the
-            // DTO. Re-fetch `/List` and pick the group that wasn't there
-            // before — that's ours. Server-side the caller is auto-joined
-            // to the new group, so it must be in the list.
-            let after = try await http.send(SyncPlayListRequest())
-            guard let created = after.first(where: { !priorIds.contains($0.groupId) }) else {
-                throw JellyfinAPIError.decoding(
-                    underlying:
-                        "SyncPlay/New succeeded but no new group was found in /SyncPlay/List"
-                )
-            }
-            dto = created
-        }
-
-        let group = dto.toDomain()
-        // The service may have been shut down while the request was in flight.
-        guard !isShutDown else { return group }
-        _currentGroup = group
-        ensureSocketConnected()
-        scheduleClockSync()
-        eventContinuation.yield(.groupChanged(group))
-        return group
-    }
-
     public func joinGroup(id: String) async throws {
+        let epoch = beginMembershipChange()
+        let priorJoinedCount = groupJoinedCount
         hasGroupActionOnCurrentSocket = false
         _ = try await http.send(SyncPlayJoinRequest(groupId: id))
+        guard commitMembershipChange(epoch) else { return }
         let groups = try await availableGroups()
-        guard !isShutDown else { return }
-        if let group = groups.first(where: { $0.id == id }) {
+        guard membershipEpoch == epoch else { return }
+        // `GroupJoined` frames arrive in the order the server applied them. If
+        // one came in meanwhile and we are not in this group, it was overtaken.
+        let isOvertaken =
+            groupJoinedCount != priorJoinedCount
+            && _currentGroup.map { Self.normalizedId($0.id) } != Self.normalizedId(id)
+        if !isOvertaken, let group = groups.first(where: { $0.id == id }) {
             _currentGroup = group
             eventContinuation.yield(.groupChanged(group))
         }
@@ -178,8 +191,10 @@ public actor JellyfinSyncPlayService: SyncPlayService {
     }
 
     public func leaveGroup() async throws {
+        let epoch = beginMembershipChange()
         hasGroupActionOnCurrentSocket = false
         _ = try await http.send(SyncPlayLeaveRequest())
+        guard commitMembershipChange(epoch) else { return }
         _currentGroup = nil
         // Reconnecting only serves a member.
         cancelReconnect()
@@ -216,11 +231,11 @@ public actor JellyfinSyncPlayService: SyncPlayService {
             SyncPlaySetNewQueueRequest(itemIds: itemIds, startPositionTicks: ticks))
     }
 
-    public func notifyReady(
+    public func sendReady(
         positionSeconds: TimeInterval, isPlaying: Bool, playlistItemId: String?
-    ) async {
-        await sendGroupAction(
-            "notifyReady",
+    ) async throws {
+        try await deliverGroupAction(
+            "sendReady",
             SyncPlayReadyRequest(
                 positionTicks: Int64(positionSeconds * 10_000_000),
                 isPlaying: isPlaying,
@@ -248,12 +263,18 @@ public actor JellyfinSyncPlayService: SyncPlayService {
 
     /// Sends a fire-and-forget group command; a failure is only logged.
     private func sendGroupAction<R: JFRequest>(_ name: String, _ request: R) async {
+        try? await deliverGroupAction(name, request)
+    }
+
+    /// Sends a group command; a failure is logged and rethrown.
+    private func deliverGroupAction<R: JFRequest>(_ name: String, _ request: R) async throws {
         recordGroupAction()
         do {
             _ = try await http.send(request)
         } catch {
             logger.warning(
                 "\(name, privacy: .public) failed: \(String(describing: error), privacy: .public)")
+            throw error
         }
     }
 }

@@ -22,7 +22,17 @@ public protocol SyncPlayService: Sendable {
     /// Report that the local player is loaded and ready to start (or
     /// resume from a pause). The server holds the group in Waiting until
     /// every member reports Ready, then broadcasts an Unpause command.
+    /// Fire-and-forget: use `sendReady` to learn whether it was delivered.
+    /// By default sends through `sendReady` and discards the error.
     func notifyReady(positionSeconds: TimeInterval, isPlaying: Bool, playlistItemId: String?) async
+
+    /// `notifyReady` that returns only once the server accepted the report.
+    /// Throws `CancellationError` when cancelled and the request's error when
+    /// it was not delivered; the group then keeps waiting for this member.
+    /// Deliberately has no default: a conformer must report its failures.
+    func sendReady(
+        positionSeconds: TimeInterval, isPlaying: Bool, playlistItemId: String?)
+        async throws
 
     /// Report that the local player has stalled and needs to rebuffer.
     /// Server transitions the group to Waiting so no one drifts ahead.
@@ -52,6 +62,13 @@ public protocol SyncPlayService: Sendable {
 }
 
 extension SyncPlayService {
+    public func notifyReady(
+        positionSeconds: TimeInterval, isPlaying: Bool, playlistItemId: String?
+    ) async {
+        try? await sendReady(
+            positionSeconds: positionSeconds, isPlaying: isPlaying, playlistItemId: playlistItemId)
+    }
+
     public var clockOffsetSeconds: TimeInterval { get async { 0 } }
     @discardableResult
     public func refreshClockSync() async -> SyncPlayTimeSync? { nil }

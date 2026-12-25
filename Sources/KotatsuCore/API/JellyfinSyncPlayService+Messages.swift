@@ -106,6 +106,8 @@ extension JellyfinSyncPlayService {
                 return
             }
             let group = dto.toDomain()
+            groupJoinedCount += 1
+            noteJoinedDuringCreation(group, serverName: dto.groupName)
             _currentGroup = group
             eventContinuation.yield(.groupChanged(group))
         case "GroupLeft", "NotInGroup", "GroupDoesNotExist":

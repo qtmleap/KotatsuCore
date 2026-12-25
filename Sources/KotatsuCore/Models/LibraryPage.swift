@@ -24,6 +24,7 @@ public struct LibraryQuery: Sendable, Hashable {
     public var genre: String?
     public var sort: LibrarySortOption
     public var unplayedOnly: Bool
+    public let favoritesOnly: Bool
     public var startIndex: Int
     public var limit: Int
 
@@ -32,6 +33,7 @@ public struct LibraryQuery: Sendable, Hashable {
         genre: String? = nil,
         sort: LibrarySortOption = .titleAscending,
         unplayedOnly: Bool = false,
+        favoritesOnly: Bool = false,
         startIndex: Int = 0,
         limit: Int = 40
     ) {
@@ -39,6 +41,7 @@ public struct LibraryQuery: Sendable, Hashable {
         self.genre = genre
         self.sort = sort
         self.unplayedOnly = unplayedOnly
+        self.favoritesOnly = favoritesOnly
         self.startIndex = startIndex
         self.limit = limit
     }
@@ -69,6 +72,7 @@ extension LibraryPage {
             item.kind == query.kind
                 && (query.genre.map(item.genres.contains) ?? true)
                 && !(query.unplayedOnly && item.isWatched)
+                && (!query.favoritesOnly || item.isFavorite)
         }
         let sorted: [MediaItem]
         switch query.sort {

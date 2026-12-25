@@ -62,7 +62,10 @@ public struct MockMediaService: MediaService {
 
     public func fetchLibraryPage(_ query: LibraryQuery) async throws -> LibraryPage {
         try await delay()
-        return LibraryPage(pool: SampleData.movies + SampleData.series, query: query)
+        // The plain sample lists carry no favorite flags; `favorites` does.
+        let favorites = Dictionary(uniqueKeysWithValues: SampleData.favorites.map { ($0.id, $0) })
+        let pool = (SampleData.movies + SampleData.series).map { favorites[$0.id] ?? $0 }
+        return LibraryPage(pool: pool, query: query)
     }
 
     public func fetchDetail(id: String) async throws -> MediaDetail {

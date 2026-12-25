@@ -2,6 +2,8 @@ import Foundation
 
 public actor MockSyncPlayService: SyncPlayService {
     private var _currentGroup: SyncPlayGroup?
+    /// Thrown once by the next `sendReady`, then cleared.
+    public private(set) var nextReadyError: (any Error)?
     private let eventContinuation: AsyncStream<SyncPlayEvent>.Continuation
     public nonisolated let events: AsyncStream<SyncPlayEvent>
 
@@ -12,6 +14,10 @@ public actor MockSyncPlayService: SyncPlayService {
     }
 
     public var currentGroup: SyncPlayGroup? { _currentGroup }
+
+    public func setNextReadyError(_ error: (any Error)?) {
+        nextReadyError = error
+    }
 
     public func availableGroups() async throws -> [SyncPlayGroup] {
         try await Task.sleep(for: .milliseconds(300))
@@ -66,10 +72,13 @@ public actor MockSyncPlayService: SyncPlayService {
             ))
     }
 
-    public func notifyReady(
+    public func sendReady(
         positionSeconds: TimeInterval, isPlaying: Bool, playlistItemId: String?
-    ) async {
-        // No-op: the mock doesn't model the server-side ready gate.
+    ) async throws {
+        // The mock doesn't model the server-side ready gate, only its failure.
+        guard let error = nextReadyError else { return }
+        nextReadyError = nil
+        throw error
     }
 
     public func notifyBuffering(
