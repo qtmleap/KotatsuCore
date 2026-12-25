@@ -72,7 +72,7 @@ public struct JellyfinPlaybackService: PlaybackService {
                 deviceProfile: builder.build(),
                 audioStreamIndex: request.audioTrackId,
                 subtitleStreamIndex: request.subtitleTrackId,
-                startPositionTicks: Int64(request.startPositionSeconds * 10_000_000)
+                startPositionTicks: PlaybackTicks.ticks(fromSeconds: request.startPositionSeconds)
             ))
 
         guard let sources = response.mediaSources else {
@@ -244,7 +244,7 @@ public struct JellyfinPlaybackService: PlaybackService {
             subtitleStreamIndex: session.selectedSubtitleTrackId,
             playMethod: session.playMethod.rawValue,
             canSeek: true,
-            positionTicks: Int64(session.startPositionSeconds * 10_000_000)
+            positionTicks: PlaybackTicks.ticks(fromSeconds: session.startPositionSeconds)
         )
         do {
             _ = try await http.send(ReportPlaybackStartRequest(payload: body))
@@ -260,7 +260,7 @@ public struct JellyfinPlaybackService: PlaybackService {
             itemId: session.itemId,
             mediaSourceId: session.mediaSourceId,
             playSessionId: session.playSessionId,
-            positionTicks: Int64(positionSeconds * 10_000_000),
+            positionTicks: PlaybackTicks.ticks(fromSeconds: positionSeconds),
             isPaused: isPaused,
             isMuted: false,
             playMethod: session.playMethod.rawValue,
@@ -292,7 +292,7 @@ public struct JellyfinPlaybackService: PlaybackService {
             itemId: session.itemId,
             mediaSourceId: session.mediaSourceId,
             playSessionId: session.playSessionId,
-            positionTicks: Int64(positionSeconds * 10_000_000),
+            positionTicks: PlaybackTicks.ticks(fromSeconds: positionSeconds),
             failed: failed
         )
         _ = try await http.send(ReportPlaybackStopRequest(payload: body))

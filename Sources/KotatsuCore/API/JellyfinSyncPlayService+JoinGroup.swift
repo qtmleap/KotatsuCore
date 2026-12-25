@@ -36,9 +36,17 @@ extension JellyfinSyncPlayService {
     /// confirms it.
     public func joinGroup(id: String) async throws {
         let epoch = beginMembershipChange()
+        pendingMembershipRequests += 1
+        defer { pendingMembershipRequests -= 1 }
+        hasGroupActionOnCurrentSocket = false
+        // The refusal and `GroupJoined` only ever come over the socket.
+        await prepareSocket(for: epoch)
+        try Task.checkCancellation()
+        guard isNewestMembershipChange(epoch) else { return }
+
+        // Not before the wait: frames until here are about earlier requests.
         let priorJoinedCount = groupJoinedCount
         unresolvedJoins[epoch] = SyncPlayUnresolvedJoin(groupId: id)
-        hasGroupActionOnCurrentSocket = false
         do {
             _ = try await http.send(SyncPlayJoinRequest(groupId: id))
         } catch {
@@ -205,7 +213,8 @@ extension JellyfinSyncPlayService {
         // connected at that moment the server may not associate later WS
         // traffic with the group, and we'd silently miss every
         // SyncPlayGroupUpdate. Opening the socket up-front avoids that
-        // ordering trap. A poll must not cut a pending backoff short, though.
+        // ordering trap (`prepareSocket` closes it for certain). A poll must not
+        // cut a pending backoff short, though.
         ensureSocketConnected(cancelPendingReconnect: false)
         return try await http.send(SyncPlayListRequest()).map { $0.toDomain() }
     }

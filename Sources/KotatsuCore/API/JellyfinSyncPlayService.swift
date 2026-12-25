@@ -48,6 +48,15 @@ public actor JellyfinSyncPlayService: SyncPlayService {
     /// Bumped whenever the socket is opened or dropped, so a loop that outlives
     /// its own socket can tell it no longer owns the shared state.
     var socketGeneration: UInt = 0
+    /// Until when a membership change waits for the current socket; nil when it is
+    /// ready or there is none. See `prepareSocket`.
+    var socketReadyDeadline: ContinuousClock.Instant? {
+        didSet { socketReadyWait?.cancel() }
+    }
+    /// The wait of the newest membership change; cancelling it makes it look again.
+    var socketReadyWait: Task<Void, Never>?
+    /// Joins and creations that have not returned yet.
+    var pendingMembershipRequests = 0
     var isShutDown = false
     /// Non-nil only while a backoff delay is pending.
     var reconnectTask: Task<Void, Never>?
@@ -76,6 +85,8 @@ public actor JellyfinSyncPlayService: SyncPlayService {
     let reconnectDelays: [Duration]
     let keepAliveInterval: Duration
     let sendKeepAlive: KeepAliveSender
+    /// How long a join or creation waits for a connecting socket.
+    let socketReadyTimeout: Duration
     /// How long a creation answered with 204 waits for its `GroupJoined`.
     let groupJoinedGrace: Duration
     /// How long a join that returned unconfirmed can still take a refusal.
@@ -105,6 +116,7 @@ public actor JellyfinSyncPlayService: SyncPlayService {
         reconnectDelays: [Duration],
         keepAliveInterval: Duration,
         sendKeepAlive: @escaping KeepAliveSender,
+        socketReadyTimeout: Duration = JellyfinSyncPlayService.defaultSocketReadyTimeout,
         groupJoinedGrace: Duration = .seconds(3),
         joinResolutionTimeout: Duration = .seconds(30)
     ) {
@@ -113,6 +125,7 @@ public actor JellyfinSyncPlayService: SyncPlayService {
         self.reconnectDelays = reconnectDelays
         self.keepAliveInterval = keepAliveInterval
         self.sendKeepAlive = sendKeepAlive
+        self.socketReadyTimeout = socketReadyTimeout
         self.groupJoinedGrace = groupJoinedGrace
         self.joinResolutionTimeout = joinResolutionTimeout
         let (events, continuation) = AsyncStream<SyncPlayEvent>.makeStream()
@@ -156,6 +169,8 @@ public actor JellyfinSyncPlayService: SyncPlayService {
     /// Call when a membership change starts, before its first suspension.
     func beginMembershipChange() -> UInt64 {
         lastIssuedMembershipEpoch += 1
+        // An older change still waiting for the socket gives way.
+        socketReadyWait?.cancel()
         return lastIssuedMembershipEpoch
     }
 
@@ -218,13 +233,14 @@ public actor JellyfinSyncPlayService: SyncPlayService {
 
     public func sendSeek(toSeconds positionSeconds: TimeInterval) async throws {
         try await deliverGroupAction(
-            "sendSeek", SyncPlaySeekRequest(positionTicks: Int64(positionSeconds * 10_000_000)))
+            "sendSeek",
+            SyncPlaySeekRequest(positionTicks: PlaybackTicks.ticks(fromSeconds: positionSeconds)))
     }
 
     // MARK: - Queue + client state
 
     public func setNewQueue(itemIds: [String], startPositionSeconds: TimeInterval) async throws {
-        let ticks = Int64(startPositionSeconds * 10_000_000)
+        let ticks = PlaybackTicks.ticks(fromSeconds: startPositionSeconds)
         recordGroupAction()
         _ = try await http.send(
             SyncPlaySetNewQueueRequest(itemIds: itemIds, startPositionTicks: ticks))
@@ -236,7 +252,7 @@ public actor JellyfinSyncPlayService: SyncPlayService {
         try await deliverGroupAction(
             "sendReady",
             SyncPlayReadyRequest(
-                positionTicks: Int64(positionSeconds * 10_000_000),
+                positionTicks: PlaybackTicks.ticks(fromSeconds: positionSeconds),
                 isPlaying: isPlaying,
                 playlistItemId: playlistItemId,
                 when: serverNow
@@ -245,24 +261,19 @@ public actor JellyfinSyncPlayService: SyncPlayService {
 
     public func notifyBuffering(
         positionSeconds: TimeInterval, isPlaying: Bool, playlistItemId: String?
-    ) async {
-        await sendGroupAction(
+    ) async throws {
+        try await deliverGroupAction(
             "notifyBuffering",
             SyncPlayBufferingRequest(
-                positionTicks: Int64(positionSeconds * 10_000_000),
+                positionTicks: PlaybackTicks.ticks(fromSeconds: positionSeconds),
                 isPlaying: isPlaying,
                 playlistItemId: playlistItemId,
                 when: serverNow
             ))
     }
 
-    public func stopGroup() async {
-        await sendGroupAction("stopGroup", SyncPlayStopRequest())
-    }
-
-    /// Sends a fire-and-forget group command; a failure is only logged.
-    private func sendGroupAction<R: JFRequest>(_ name: String, _ request: R) async {
-        try? await deliverGroupAction(name, request)
+    public func stopGroup() async throws {
+        try await deliverGroupAction("stopGroup", SyncPlayStopRequest())
     }
 
     /// Sends a group command; a failure is logged and rethrown.

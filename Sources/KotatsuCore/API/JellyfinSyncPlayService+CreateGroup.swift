@@ -20,7 +20,11 @@ struct SyncPlayPendingCreation {
 extension JellyfinSyncPlayService {
     public func createGroup(name: String) async throws -> SyncPlayGroup {
         let epoch = beginMembershipChange()
+        pendingMembershipRequests += 1
+        defer { pendingMembershipRequests -= 1 }
         hasGroupActionOnCurrentSocket = false
+        // Connects while the list loads.
+        ensureSocketConnected()
         // Nil when unavailable: an empty set would make every group look new.
         var priorIds: Set<String>?
         do {
@@ -32,9 +36,11 @@ extension JellyfinSyncPlayService {
             AppLogger.warning("SyncPlay: group list before creation unavailable")
         }
 
+        await prepareSocket(for: epoch)
+        try Task.checkCancellation()
         // Superseded before the server was asked: creating the group now would
         // undo the newer change there without anyone here knowing.
-        guard membershipEpoch < epoch else { throw CancellationError() }
+        guard isNewestMembershipChange(epoch) else { throw CancellationError() }
 
         // Armed before the request: its `GroupJoined` may overtake the response.
         let previousId = _currentGroup.map { Self.normalizedId($0.id) }

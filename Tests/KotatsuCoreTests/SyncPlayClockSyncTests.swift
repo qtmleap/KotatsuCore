@@ -95,7 +95,7 @@ final class SyncPlayClockSyncTests: XCTestCase {
 
         let before = Date().addingTimeInterval(offset)
         await f.service.notifyReady(positionSeconds: 1, isPlaying: true, playlistItemId: "p")
-        await f.service.notifyBuffering(positionSeconds: 1, isPlaying: true, playlistItemId: "p")
+        try await f.service.notifyBuffering(positionSeconds: 1, isPlaying: true, playlistItemId: "p")
         let after = Date().addingTimeInterval(offset)
 
         // Millisecond bounds also prove that `When` keeps its fraction.
@@ -210,7 +210,7 @@ final class SyncPlayClockSyncTests: XCTestCase {
                 server: Server(id: "s", name: "s", url: url), accessToken: "token",
                 userId: "user", deviceId: "device"),
             urlSession: session, reconnectDelays: [], keepAliveInterval: keepAliveInterval,
-            sendKeepAlive: { _ in keepAlives.increment() })
+            sendKeepAlive: { _ in keepAlives.increment() }, socketReadyTimeout: .zero)
         addTeardownBlock {
             await service.shutdown()
             session.invalidateAndCancel()

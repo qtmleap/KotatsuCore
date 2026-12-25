@@ -313,7 +313,7 @@ final class SyncPlayJoinResilienceTests: XCTestCase {
                 server: Server(id: "s", name: "s", url: url), accessToken: "token",
                 userId: "user", deviceId: "device"),
             urlSession: session, reconnectDelays: [], keepAliveInterval: .seconds(60),
-            sendKeepAlive: { _ in })
+            sendKeepAlive: { _ in }, socketReadyTimeout: .zero)
         addTeardownBlock {
             await service.shutdown()
             session.invalidateAndCancel()

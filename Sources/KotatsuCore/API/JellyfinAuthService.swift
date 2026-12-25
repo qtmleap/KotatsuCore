@@ -5,6 +5,10 @@ import os
 /// Real `AuthService` implementation backed by a `JellyfinHTTPClient` for
 /// the active session, plus a Keychain-backed store of previously
 /// signed-in users so we can present a Netflix-style profile picker.
+///
+/// Selecting or removing an account retargets that client. Do not share it with
+/// services that must stay with one account; `ServiceContainer` gives this one its
+/// own.
 public actor JellyfinAuthService: AuthService {
     private struct AuthenticateByNameBody: Encodable, Sendable {
         let username: String
@@ -22,7 +26,8 @@ public actor JellyfinAuthService: AuthService {
 
     /// Called when the server answers a request that carried a token with 401.
     /// Consumers of the service can wire this to sign out or prompt for
-    /// re-auth. Stored on the HTTP client, which is what detects the 401.
+    /// re-auth. Stored on the HTTP client, which is what detects the 401, so it
+    /// covers only requests of services that share this one's client.
     public var onUnauthorized: (@Sendable () -> Void)? {
         get { http.onUnauthorized }
         set { http.setOnUnauthorized(newValue) }

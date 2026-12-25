@@ -134,9 +134,8 @@ final class SyncPlayReadyAndCreateGroupTests: XCTestCase {
     // MARK: - Unidentified creation
 
     func testFailedPriorListNeverClaimsAnExistingGroup() async throws {
-        let f = try await makeFixture(lists: [
-            Self.failure, .json([Self.info("old", "Movie Night")]),
-        ])
+        let f = try await makeFixture(
+            lists: [Self.failure, .json([Self.info("old", "Movie Night")])], grace: .zero)
         await assertCreationFails(f)
         let (current, events) = await outcome(f)
         XCTAssertNil(current)
@@ -157,7 +156,7 @@ final class SyncPlayReadyAndCreateGroupTests: XCTestCase {
     /// The server left the previous group to create the new one, so keeping it
     /// would be a false membership as well.
     func testAmbiguousListFailsAndDropsThePreviousGroup() async throws {
-        let f = try await makeFixture(lists: Self.ambiguousLists)
+        let f = try await makeFixture(lists: Self.ambiguousLists, grace: .zero)
         await join(f, "old", "Previous")
         await assertCreationFails(f)
         let (current, events) = await outcome(f)
@@ -168,7 +167,7 @@ final class SyncPlayReadyAndCreateGroupTests: XCTestCase {
 
     /// The creation itself succeeded, so its failure must not look retryable.
     func testFailedListAfterCreationIsNotReportedAsTransient() async throws {
-        let f = try await makeFixture(lists: [.json([]), Self.failure])
+        let f = try await makeFixture(lists: [.json([]), Self.failure], grace: .zero)
         await assertCreationFails(f)
         let (current, events) = await outcome(f)
         XCTAssertNil(current)
@@ -176,9 +175,8 @@ final class SyncPlayReadyAndCreateGroupTests: XCTestCase {
     }
 
     func testNewGroupWithAnotherNameIsNotClaimed() async throws {
-        let f = try await makeFixture(lists: [
-            .json([]), .json([Self.info("other", "Someone else")]),
-        ])
+        let f = try await makeFixture(
+            lists: [.json([]), .json([Self.info("other", "Someone else")])], grace: .zero)
         await assertCreationFails(f)
         let (current, events) = await outcome(f)
         XCTAssertNil(current)
@@ -318,7 +316,7 @@ final class SyncPlayReadyAndCreateGroupTests: XCTestCase {
                 server: Server(id: "s", name: "s", url: url), accessToken: "token",
                 userId: "user", deviceId: "device"),
             urlSession: session, reconnectDelays: [], keepAliveInterval: .seconds(60),
-            sendKeepAlive: { _ in }, groupJoinedGrace: grace)
+            sendKeepAlive: { _ in }, socketReadyTimeout: .zero, groupJoinedGrace: grace)
         addTeardownBlock {
             await service.shutdown()
             session.invalidateAndCancel()

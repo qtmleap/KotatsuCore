@@ -62,10 +62,13 @@ public enum JellyfinKingfisher {
     /// is testable without touching shared state.
     static func defaultOptions(auth: JellyfinImageAuth?) -> KingfisherOptionsInfo {
         var options: KingfisherOptionsInfo = [
-            .backgroundDecode,
             .diskCacheExpiration(.days(30)),
             .memoryCacheExpiration(.seconds(600)),
         ]
+        // Decoding JPEGs ahead of display corrupts them on Apple TV HD (tvOS 26.6).
+        #if !os(tvOS)
+            options.append(.backgroundDecode)
+        #endif
         if let auth {
             options.append(.requestModifier(makeAuthModifier(auth: auth)))
             options.append(.redirectHandler(makeRedirectHandler(auth: auth)))

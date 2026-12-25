@@ -119,12 +119,12 @@ final class SyncPlayWireTests: XCTestCase {
     /// always `.groupChanged(group-1)`.
     /// `holdUpgrade` (test-controlled) withholds the WebSocket 101 and skips the
     /// upgrade wait, leaving the socket allocated but still connecting.
-    /// `holdPauseResponse` withholds the REST 204 of `POST /SyncPlay/Pause`.
+    /// `heldPath` withholds the REST response to requests for that path.
     private func makeFixture(
-        holdUpgrade: Bool = false, holdPauseResponse: Bool = false
+        holdUpgrade: Bool = false, heldPath: String? = nil
     ) async throws -> Fixture {
         let server = try SyncPlayWireServer(
-            holdUpgrade: holdUpgrade, holdPauseResponse: holdPauseResponse)
+            holdUpgrade: holdUpgrade, heldPath: heldPath)
         let port = try await server.start()
         let session = URLSession(configuration: .ephemeral)
         let base = Server(id: "s", name: "s", url: URL(string: "http://127.0.0.1:\(port)")!)
@@ -667,7 +667,7 @@ final class SyncPlayWireTests: XCTestCase {
             ("requestPlay", { await $0.requestPlay(positionSeconds: 1) }),
             ("requestPause", { await $0.requestPause(positionSeconds: 1) }),
             ("requestSeek", { await $0.requestSeek(positionSeconds: 1) }),
-            ("stopGroup", { await $0.stopGroup() }),
+            ("stopGroup", { try await $0.stopGroup() }),
             ("setNewQueue", { try await $0.setNewQueue(itemIds: ["i1"], startPositionSeconds: 1) }),
             (
                 "notifyReady",
@@ -676,7 +676,7 @@ final class SyncPlayWireTests: XCTestCase {
             (
                 "notifyBuffering",
                 {
-                    await $0.notifyBuffering(
+                    try await $0.notifyBuffering(
                         positionSeconds: 1, isPlaying: true, playlistItemId: "p")
                 }
             ),
@@ -744,16 +744,16 @@ final class SyncPlayWireTests: XCTestCase {
     /// Pause request has reached the server (response held), so the action was
     /// sent and a zero-GUID rejection arriving BEFORE the REST 204 must clear.
     func testZeroGuidNotInGroupBeforePauseResponseClearsMembership() async throws {
-        let f = try await makeFixture(holdPauseResponse: true)
+        let f = try await makeFixture(heldPath: "/SyncPlay/Pause")
         let service = f.service
         let pause = Task { await service.requestPause(positionSeconds: 0) }
         var released = false
         defer {
-            if !released { try? f.server.releasePauseResponse() }
+            if !released { try? f.server.releaseHeldResponse() }
             pause.cancel()
             f.cleanup()
         }
-        try await f.server.waitForPendingPause()
+        try await f.server.waitForHeldRequest()
         let (events, current) = try await f.barrierThenCurrentGroup([
             Self.zeroNotInGroup(Self.zeroCompact)
         ])
@@ -761,7 +761,7 @@ final class SyncPlayWireTests: XCTestCase {
             events.filter { $0 == .disconnected }.count, 1,
             "zero NotInGroup before the REST response must clear")
         XCTAssertNil(current)
-        try f.server.releasePauseResponse()
+        try f.server.releaseHeldResponse()
         released = true
         await pause.value
         let after = await f.service.currentGroup
@@ -773,19 +773,19 @@ final class SyncPlayWireTests: XCTestCase {
     /// the new membership context reset the intent, so the late completion of
     /// the old request must not let a zero rejection clear the new membership.
     func testOldPauseCompletionAfterSameIdCreateDoesNotRearmZeroRejection() async throws {
-        let f = try await makeFixture(holdPauseResponse: true)
+        let f = try await makeFixture(heldPath: "/SyncPlay/Pause")
         let service = f.service
         let pause = Task { await service.requestPause(positionSeconds: 0) }
         var released = false
         defer {
-            if !released { try? f.server.releasePauseResponse() }
+            if !released { try? f.server.releaseHeldResponse() }
             pause.cancel()
             f.cleanup()
         }
-        try await f.server.waitForPendingPause()
+        try await f.server.waitForHeldRequest()
         let created = try await f.service.createGroup(name: "Fake")
         XCTAssertEqual(created, Self.group)
-        try f.server.releasePauseResponse()
+        try f.server.releaseHeldResponse()
         released = true
         await pause.value
         let (events, current) = try await f.barrierThenCurrentGroup([

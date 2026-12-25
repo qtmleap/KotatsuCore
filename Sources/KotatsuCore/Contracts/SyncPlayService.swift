@@ -62,11 +62,14 @@ public protocol SyncPlayService: Sendable {
 
     /// Report that the local player has stalled and needs to rebuffer.
     /// Server transitions the group to Waiting so no one drifts ahead.
+    /// Throws like `sendReady`; the group then plays on without us.
     func notifyBuffering(
-        positionSeconds: TimeInterval, isPlaying: Bool, playlistItemId: String?) async
+        positionSeconds: TimeInterval, isPlaying: Bool, playlistItemId: String?)
+        async throws
 
-    /// Tell the group to stop playback entirely.
-    func stopGroup() async
+    /// Tell the group to stop playback entirely. Throws like `sendReady`; the
+    /// other members then keep playing.
+    func stopGroup() async throws
 
     /// Server time minus local time in seconds; 0 until it has been measured.
     /// Subtract it from a command's `when` to get the local time to act at.

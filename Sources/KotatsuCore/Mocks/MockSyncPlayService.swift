@@ -4,6 +4,10 @@ public actor MockSyncPlayService: SyncPlayService {
     private var _currentGroup: SyncPlayGroup?
     /// Thrown once by the next `sendReady`, then cleared.
     public private(set) var nextReadyError: (any Error)?
+    /// Thrown once by the next `notifyBuffering`, then cleared.
+    public private(set) var nextBufferingError: (any Error)?
+    /// Thrown once by the next `stopGroup`, then cleared.
+    public private(set) var nextStopError: (any Error)?
     /// Runs before each `send` control. What it throws is what the control fails with.
     private var controlHandler: (@Sendable (Control) async throws -> Void)?
     /// The group's position, tracked like the server does: consumers seek to the
@@ -31,6 +35,14 @@ public actor MockSyncPlayService: SyncPlayService {
 
     public func setNextReadyError(_ error: (any Error)?) {
         nextReadyError = error
+    }
+
+    public func setNextBufferingError(_ error: (any Error)?) {
+        nextBufferingError = error
+    }
+
+    public func setNextStopError(_ error: (any Error)?) {
+        nextStopError = error
     }
 
     /// Script the outcome of `sendPlay`, `sendPause` and `sendSeek`; nil lets them
@@ -143,11 +155,19 @@ public actor MockSyncPlayService: SyncPlayService {
 
     public func notifyBuffering(
         positionSeconds: TimeInterval, isPlaying: Bool, playlistItemId: String?
-    ) async {
-        // No-op.
+    ) async throws {
+        // The mock doesn't model the group waiting for us, only the failure.
+        if let error = nextBufferingError {
+            nextBufferingError = nil
+            throw error
+        }
     }
 
-    public func stopGroup() async {
+    public func stopGroup() async throws {
+        if let error = nextStopError {
+            nextStopError = nil
+            throw error
+        }
         eventContinuation.yield(.stop)
     }
 }

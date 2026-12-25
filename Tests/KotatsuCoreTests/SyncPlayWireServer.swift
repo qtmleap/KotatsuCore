@@ -38,15 +38,25 @@ final class SyncPlayWireServer: @unchecked Sendable {
     /// so tests can act while the client socket is allocated but connecting.
     /// The held connection stays in `open`, so `stop()` still cancels it.
     ///
-    /// With `holdPauseResponse` the 204 for `POST /SyncPlay/Pause` is withheld
-    /// until `releasePauseResponse()` (the request itself is fully received).
+    /// The response to a request whose path contains `heldPath` is withheld until
+    /// `releaseHeldResponse()` (the request itself is fully received).
     /// The held connection stays in `open`, so `stop()` still cancels it.
-    private let holdPauseResponse: Bool
-    private var pendingPause: NWConnection?
+    private let heldPath: String?
+    private var pendingResponse: (reply: Reply, connection: NWConnection)?
+    private let joinFrame: String?
+    private var arrivals: [String] = []
 
-    init(holdUpgrade: Bool = false, holdPauseResponse: Bool = false) throws {
+    /// Marks in `log` when a WebSocket became usable.
+    static let socketOpen = "socket open"
+
+    /// `joinFrame` is pushed when `/SyncPlay/Join` arrives, before its response. As in
+    /// Jellyfin it is lost when no WebSocket is open at that moment.
+    init(
+        holdUpgrade: Bool = false, heldPath: String? = nil, joinFrame: String? = nil
+    ) throws {
+        self.joinFrame = joinFrame
         self.holdUpgrade = holdUpgrade
-        self.holdPauseResponse = holdPauseResponse
+        self.heldPath = heldPath
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
         listener = try NWListener(using: parameters)
@@ -58,6 +68,9 @@ final class SyncPlayWireServer: @unchecked Sendable {
         defer { lock.unlock() }
         return upgrades
     }
+
+    /// The path of every request in order of arrival, and `socketOpen`.
+    var log: [String] { lock.withLock { arrivals } }
 
     /// When each `/socket` request arrived, refused ones included.
     var upgradeAttempts: [ContinuousClock.Instant] { lock.withLock { attempts } }
@@ -101,7 +114,7 @@ final class SyncPlayWireServer: @unchecked Sendable {
         let all = Array(open.values)
         open.removeAll()
         socket = nil
-        pendingPause = nil
+        pendingResponse = nil
         lock.unlock()
         for connection in all { connection.cancel() }
     }
@@ -140,25 +153,25 @@ final class SyncPlayWireServer: @unchecked Sendable {
         upgrade(key: pending.key, on: pending.connection)
     }
 
-    /// Bounded positive wait until a held Pause request has arrived.
-    func waitForPendingPause(timeout: TimeInterval = 10) async throws {
+    /// Bounded positive wait until a request to `heldPath` has arrived.
+    func waitForHeldRequest(timeout: TimeInterval = 10) async throws {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
-            if lock.withLock({ pendingPause != nil }) { return }
+            if lock.withLock({ pendingResponse != nil }) { return }
             try await Task.sleep(nanoseconds: 10_000_000)
         }
-        throw WireError.timeout("held Pause request")
+        throw WireError.timeout("held request to \(heldPath ?? "nothing")")
     }
 
-    /// Answers a held Pause request with the normal empty 204.
-    func releasePauseResponse() throws {
-        let pending = lock.withLock { () -> NWConnection? in
-            let p = pendingPause
-            pendingPause = nil
+    /// Answers a held request as it would have been without the hold.
+    func releaseHeldResponse() throws {
+        let pending = lock.withLock { () -> (reply: Reply, connection: NWConnection)? in
+            let p = pendingResponse
+            pendingResponse = nil
             return p
         }
-        guard let pending else { throw WireError.timeout("no held Pause to release") }
-        respond(.empty, on: pending)
+        guard let pending else { throw WireError.timeout("no held response to release") }
+        respond(pending.reply, on: pending.connection)
     }
 
     func sendText(_ text: String) async throws {
@@ -271,6 +284,7 @@ final class SyncPlayWireServer: @unchecked Sendable {
     }
 
     private func route(_ head: Head, on connection: NWConnection) {
+        lock.withLock { arrivals.append(String(head.path.prefix { $0 != "?" })) }
         if head.path.hasPrefix("/socket"),
             head.headers["upgrade"]?.lowercased() == "websocket",
             let key = head.headers["sec-websocket-key"]
@@ -290,20 +304,27 @@ final class SyncPlayWireServer: @unchecked Sendable {
             }
             return
         }
-        if holdPauseResponse, head.path.contains("/SyncPlay/Pause") {
-            lock.withLock { pendingPause = connection }
-        } else if head.path.contains("/SyncPlay/List") {
-            respond(
-                .json([SyncPlayWireFrames.groupInfo(id: "group-2", name: "Other")]), on: connection)
-        } else if head.path.contains("/SyncPlay/New") {
-            respond(
-                .json(
-                    SyncPlayWireFrames.groupInfo(
-                        id: "group-1", name: "Fake", participants: ["alice"])),
-                on: connection)
-        } else {
-            respond(.empty, on: connection)
+        if let joinFrame, head.path.contains("/SyncPlay/Join") {
+            let frame = Self.encode(opcode: 0x1, payload: Data(joinFrame.utf8))
+            lock.withLock { socket }?.send(content: frame, completion: .idempotent)
         }
+        let reply = Self.reply(to: head.path)
+        if let heldPath, head.path.contains(heldPath) {
+            lock.withLock { pendingResponse = (reply, connection) }
+        } else {
+            respond(reply, on: connection)
+        }
+    }
+
+    private static func reply(to path: String) -> Reply {
+        if path.contains("/SyncPlay/List") {
+            return .json([SyncPlayWireFrames.groupInfo(id: "group-2", name: "Other")])
+        }
+        if path.contains("/SyncPlay/New") {
+            return .json(
+                SyncPlayWireFrames.groupInfo(id: "group-1", name: "Fake", participants: ["alice"]))
+        }
+        return .empty
     }
 
     private enum Reply {
@@ -344,6 +365,7 @@ final class SyncPlayWireServer: @unchecked Sendable {
                 self.lock.lock()
                 self.socket = connection
                 self.upgrades += 1
+                self.arrivals.append(Self.socketOpen)
                 self.lock.unlock()
                 self.drain(connection)
             })
@@ -356,63 +378,5 @@ final class SyncPlayWireServer: @unchecked Sendable {
             guard let self, error == nil, !isComplete else { return }
             self.drain(connection)
         }
-    }
-}
-
-/// Builders for full-shape Jellyfin WebSocket frames (metadata included).
-enum SyncPlayWireFrames {
-    static let wireDate = "2026-01-02T03:04:05.123Z"
-
-    static func json(_ object: Any) -> String {
-        let data =
-            (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data()
-        return String(decoding: data, as: UTF8.self)
-    }
-
-    static func groupInfo(id: String, name: String, participants: [String] = []) -> [String: Any] {
-        [
-            "GroupId": id, "GroupName": name, "State": "Idle", "Participants": participants,
-            "LastUpdatedAt": wireDate,
-        ]
-    }
-
-    /// `SyncPlayCommand`; `groupId == nil` omits the key, `ticks == nil` sends null.
-    static func command(
-        _ name: String, groupId: String? = "group-1", playlistItemId: String = "pl-1",
-        ticks: Int64? = 0
-    ) -> String {
-        var data: [String: Any] = [
-            "PlaylistItemId": playlistItemId, "When": wireDate, "EmittedAt": wireDate,
-            "PositionTicks": ticks.map { $0 as Any } ?? NSNull(), "Command": name,
-        ]
-        if let groupId { data["GroupId"] = groupId }
-        return json(["MessageType": "SyncPlayCommand", "MessageId": "m-1", "Data": data])
-    }
-
-    static func groupUpdate(type: String, groupId: String? = "group-1", data: Any) -> String {
-        var update: [String: Any] = ["Type": type, "Data": data]
-        if let groupId { update["GroupId"] = groupId }
-        return json(["MessageType": "SyncPlayGroupUpdate", "MessageId": "m-2", "Data": update])
-    }
-
-    /// `PlayQueue` update. `items` are (ItemId, PlaylistItemId); `index == nil` omits PlayingItemIndex.
-    static func playQueue(
-        groupId: String? = "group-1", reason: String = "NewPlaylist",
-        items: [(String, String)]? = [("item-a", "pl-a"), ("item-b", "pl-b")], index: Int? = 1,
-        startTicks: Int64 = 50_000_000, isPlaying: Bool = true
-    ) -> String {
-        var data: [String: Any] = [
-            "Reason": reason, "LastUpdate": wireDate, "StartPositionTicks": startTicks,
-            "IsPlaying": isPlaying, "RepeatMode": "RepeatNone", "ShuffleMode": "Sorted",
-        ]
-        if let items {
-            data["Playlist"] = items.map { ["ItemId": $0.0, "PlaylistItemId": $0.1] }
-        }
-        if let index { data["PlayingItemIndex"] = index }
-        return groupUpdate(type: "PlayQueue", groupId: groupId, data: data)
-    }
-
-    static func other(messageType: String, data: Any = [String: Any]()) -> String {
-        json(["MessageType": messageType, "MessageId": "m-3", "Data": data])
     }
 }

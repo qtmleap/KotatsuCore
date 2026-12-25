@@ -254,7 +254,7 @@ final class SyncPlayControlAndRefusalTests: XCTestCase {
                 server: Server(id: "s", name: "s", url: url), accessToken: "token",
                 userId: "user", deviceId: "device"),
             urlSession: session, reconnectDelays: [], keepAliveInterval: .seconds(60),
-            sendKeepAlive: { _ in }, groupJoinedGrace: .zero,
+            sendKeepAlive: { _ in }, socketReadyTimeout: .zero, groupJoinedGrace: .zero,
             joinResolutionTimeout: resolutionTimeout)
         addTeardownBlock {
             await service.shutdown()

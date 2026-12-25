@@ -55,6 +55,10 @@ extension JellyfinSyncPlayService {
         let task = urlSession.webSocketTask(with: url)
         self.socketTask = task
         hasGroupActionOnCurrentSocket = false
+        socketReadyDeadline = .now + socketReadyTimeout
+        task.delegate = SocketOpenObserver { [weak self] in
+            Task { [weak self] in await self?.socketDidOpen(generation: generation) }
+        }
         task.resume()
         listenerTask = Task { [weak self] in
             await self?.listenLoop(task: task, generation: generation)
@@ -80,6 +84,7 @@ extension JellyfinSyncPlayService {
         keepAliveTask = nil
         socketTask?.cancel(with: .goingAway, reason: nil)
         socketTask = nil
+        socketReadyDeadline = nil
         hasGroupActionOnCurrentSocket = false
     }
 
@@ -124,6 +129,7 @@ extension JellyfinSyncPlayService {
                 let message = try await task.receive()
                 guard socketGeneration == generation else { return }
                 reconnectAttempt = 0
+                socketReadyDeadline = nil
                 handle(message: message)
             } catch {
                 let nsError = error as NSError
@@ -131,15 +137,18 @@ extension JellyfinSyncPlayService {
                 // A replaced or deliberately closed socket owns nothing here.
                 guard socketGeneration == generation else { return }
                 socketTask = nil
+                socketReadyDeadline = nil
                 hasGroupActionOnCurrentSocket = false
                 keepAliveTask?.cancel()
                 keepAliveTask = nil
                 // A failed socket does not end the server-side membership.
                 // Explicit leave/rejection paths still publish disconnected.
-                if _currentGroup == nil {
-                    eventContinuation.yield(.disconnected)
-                } else {
+                if _currentGroup != nil {
                     scheduleReconnect()
+                } else if pendingMembershipRequests == 0 {
+                    // A join or creation in flight is not a leave, and opens the
+                    // socket again itself.
+                    eventContinuation.yield(.disconnected)
                 }
                 return
             }
