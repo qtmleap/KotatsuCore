@@ -1,6 +1,8 @@
 # Swift Package CI. Based on qtmleap's integration.swift-package template.
 # CI gates: 1) commitlint  2) formatter check  3) max file length (400 lines)  4) build (compiler lint)
 # 5) tests.
+# JellyfinSDK is public but depends on private qtmleap/QuantumLeap: set QTMLEAP_APP_CLIENT_ID /
+# QTMLEAP_APP_PRIVATE_KEY, or QUANTUMLEAP_READ_TOKEN.
 #
 # This repository is public and the jobs run on self-hosted runners, so every job skips pull requests
 # from forks. Fork code must never run on an org runner.
@@ -141,9 +143,12 @@ jobs:
 
   test:
     name: Build & Test
-    runs-on: [self-hosted, macos-26]
+    # JellyfinSDK has swift-tools-version 6.4, which needs Xcode 27.
+    runs-on: [self-hosted, macos, arm64, xcode-27]
     timeout-minutes: 30
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    env:
+      HAS_QL_APP: ${{ secrets.QTMLEAP_APP_CLIENT_ID != '' && secrets.QTMLEAP_APP_PRIVATE_KEY != '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -153,18 +158,46 @@ jobs:
       - name: Show toolchain
         run: swift --version
 
-      - name: Cache SwiftPM
-        uses: actions/cache@v6
+      # QuantumLeap is private: mint a short-lived GitHub App token and inject it job-scoped.
+      # Never `git config --global`, which would persist on a self-hosted runner.
+      - name: Mint short-lived QuantumLeap token (GitHub App)
+        id: quantumleap-token
+        if: env.HAS_QL_APP == 'true'
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
-          path: |
-            .build
-            ~/Library/Caches/org.swift.swiftpm
-          key: spm-${{ runner.os }}-${{ hashFiles('Package.resolved', 'Package.swift') }}
-          restore-keys: |
-            spm-${{ runner.os }}-
+          client-id: ${{ secrets.QTMLEAP_APP_CLIENT_ID }}
+          private-key: ${{ secrets.QTMLEAP_APP_PRIVATE_KEY }}
+          owner: qtmleap
+          repositories: QuantumLeap
+          permission-contents: read
 
+      - name: Configure QuantumLeap SPM access (scoped)
+        env:
+          SPM_TOKEN: ${{ steps.quantumleap-token.outputs.token || secrets.QUANTUMLEAP_READ_TOKEN }}
+        run: |
+          if [ -z "$SPM_TOKEN" ]; then
+            echo "::error::No QuantumLeap credentials: set QTMLEAP_APP_CLIENT_ID and QTMLEAP_APP_PRIVATE_KEY, or QUANTUMLEAP_READ_TOKEN."
+            exit 1
+          fi
+          AUTH=$(printf 'x-access-token:%s' "$SPM_TOKEN" | base64 | tr -d '\n')
+          echo "::add-mask::$AUTH"
+          {
+            echo "GIT_CONFIG_COUNT=2"
+            echo "GIT_CONFIG_KEY_0=http.https://github.com/qtmleap/QuantumLeap.git.extraheader"
+            echo "GIT_CONFIG_VALUE_0=AUTHORIZATION: basic $AUTH"
+            echo "GIT_CONFIG_KEY_1=http.https://github.com/qtmleap/QuantumLeap.extraheader"
+            echo "GIT_CONFIG_VALUE_1=AUTHORIZATION: basic $AUTH"
+            echo "GIT_TERMINAL_PROMPT=0"
+          } >> "$GITHUB_ENV"
+
+      # No actions/cache for .build or SwiftPM's cache: both contain the private QuantumLeap
+      # checkout, and caches of a public repository can be read by pull requests from forks.
       - name: Build (including tests)
+        env:
+          PLL_SOURCE_PACKAGES_PATH: ${{ github.workspace }}/.build
         run: swift build --build-tests
 
       - name: Test
+        env:
+          PLL_SOURCE_PACKAGES_PATH: ${{ github.workspace }}/.build
         run: swift test --skip-build --parallel

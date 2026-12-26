@@ -105,6 +105,18 @@ final class AccountStoreResilienceTests: XCTestCase {
         await assertDeletionFails { try await service.signOut(userId: "shared") }
     }
 
+    func testSigningOutOfAMissingRowStillClearsThePointer() async throws {
+        let (service, http) = try makeService()
+        try await add([a], to: service)
+        try makeStore().saveUsers([])
+
+        try await service.signOut(a)
+
+        XCTAssertNil(try makeStore().currentAccountKeyValue)
+        XCTAssertNil(http.accessToken)
+        XCTAssertNil(storage.raw(JellyfinAccountStore.tokenKey(a)))
+    }
+
     func testOfflineLogoutSucceedsAndLeavesNeighborsAlone() async throws {
         let (service, http) = try makeService()
         try await add([b, c, a], to: service)
@@ -224,7 +236,7 @@ final class AccountStoreResilienceTests: XCTestCase {
                 hasParentalControls: true),
             // Nothing listens on port 1, so every request there fails at once.
             server: Server(
-                id: path, name: path, url: URL(string: "http://127.0.0.1:1/\(path)")!,
+                id: path, name: path, url: URL(string: "http://127.0.0.1:1")!.appending(path: path),
                 version: "10.11"))
     }
 

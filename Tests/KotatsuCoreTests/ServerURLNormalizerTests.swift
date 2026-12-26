@@ -9,17 +9,15 @@ final class ServerURLNormalizerTests: XCTestCase {
 
     // MARK: - Candidates
 
-    func testInputWithoutSchemeTriesHTTPSThenHTTP() {
+    func testLocalInputWithoutSchemeTriesHTTPSThenHTTP() {
         let expected = [
-            "jellyfin.example.com": "jellyfin.example.com",
             "  nas.local\n": "nas.local",
             "nas:8096": "nas:8096",
             "192.168.1.4:8096/web/index.html": "192.168.1.4:8096",
             "nas:8096/web/index.html#/home.html": "nas:8096",
             "nas:8096/web/#/details?id=1": "nas:8096",
-            "example.com/jellyfin/web/": "example.com/jellyfin",
-            "example.com/jellyfin//": "example.com/jellyfin",
-            "example.com/webapp": "example.com/webapp",
+            "nas/jellyfin//": "nas/jellyfin",
+            "100.64.0.1:8096": "100.64.0.1:8096",
             "[::1]:8096/web": "[::1]:8096",
         ]
         for (input, address) in expected {
@@ -28,7 +26,26 @@ final class ServerURLNormalizerTests: XCTestCase {
         }
     }
 
+    /// Neither the port nor a spelling of the address makes a public host local.
+    func testPublicInputWithoutSchemeIsNeverTriedOverHTTP() {
+        let expected = [
+            "jellyfin.example.com": "jellyfin.example.com",
+            "jellyfin.example.com:8096": "jellyfin.example.com:8096",
+            "example.com/jellyfin/web/": "example.com/jellyfin",
+            "example.com/webapp": "example.com/webapp",
+            "nas.local.example.com": "nas.local.example.com",
+            "8.8.8.8:8096": "8.8.8.8:8096",
+            "134744072": "134744072",
+            "[2001:db8::1]:8096": "[2001:db8::1]:8096",
+        ]
+        for (input, address) in expected {
+            XCTAssertEqual(candidates(input), ["https://\(address)"], input)
+            XCTAssertNil(ServerURLNormalizer.normalize(input, defaultScheme: "http"), input)
+        }
+    }
+
     func testExplicitSchemeIsNeverUpgradedOrDowngraded() {
+        XCTAssertEqual(candidates("http://example.com:8096"), ["http://example.com:8096"])
         XCTAssertEqual(candidates("http://nas:8096/"), ["http://nas:8096"])
         XCTAssertEqual(candidates("HTTP://NAS.Local/JF/web"), ["http://nas.local/JF"])
         XCTAssertEqual(candidates("https://example.com"), ["https://example.com"])
@@ -56,6 +73,7 @@ final class ServerURLNormalizerTests: XCTestCase {
             ServerURLNormalizer.normalize("nas:8096")?.absoluteString, "https://nas:8096")
         XCTAssertEqual(normalize("nas:8096", "http"), "http://nas:8096")
         XCTAssertEqual(normalize("https://nas", "http"), "https://nas")
+        XCTAssertEqual(normalize("http://example.com", "https"), "http://example.com")
         XCTAssertNil(normalize("nas", "ftp"))
     }
 
@@ -72,6 +90,18 @@ final class ServerURLNormalizerTests: XCTestCase {
         XCTAssertEqual(server.url.absoluteString, "http://nas:8096")
         let probed = await auth.probed
         XCTAssertEqual(probed, ["https://nas:8096", "http://nas:8096"])
+    }
+
+    func testDiscoveryOfAPublicHostNeverFallsBackToHTTP() async {
+        let auth = ProbeAuth { url in
+            if url.scheme == "https" { throw JellyfinAPIError.transport(underlying: "tls") }
+        }
+        await assertThrows(auth, "jellyfin.example.com:8096") {
+            guard case JellyfinAPIError.transport = $0 else { return false }
+            return true
+        }
+        let probed = await auth.probed
+        XCTAssertEqual(probed, ["https://jellyfin.example.com:8096"])
     }
 
     func testDiscoveryStopsAtTheFirstAnswer() async throws {

@@ -1,4 +1,5 @@
 import Foundation
+import JellyfinSDK
 
 // MARK: - JFRequest send
 
@@ -44,15 +45,17 @@ extension JellyfinHTTPClient {
     /// One-off request against an arbitrary URL that doesn't need auth (used
     /// for `/System/Info/Public` during server discovery). Like
     /// `JellyfinAuthService.discoverServer(url:)` it sends no cookies, gives up
-    /// after `JellyfinSnapshotRequest.timeout` and refuses a redirect out of the
+    /// after 8 seconds and refuses a redirect out of the
     /// server's scope. Cancelling the awaiting task cancels the request and throws
     /// `CancellationError`.
     public static func discover(url: URL) async throws -> SystemInfoPublicDTO {
         try Task.checkCancellation()
-        let snapshot = JellyfinSnapshotRequest(
-            server: Server(id: "", name: "", url: url), accessToken: nil,
+        let client = JellyfinClient.isolated(
+            server: Server(id: "", name: "", url: url),
             deviceId: DeviceProfileBuilder.persistentDeviceId())
-        return try await snapshot.performDecoding("GET", path: "/System/Info/Public")
+        return try await JellyfinAPIError.translating {
+            try await client.send(PublicSystemInfoRequest())
+        }
     }
 }
 

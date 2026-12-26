@@ -157,6 +157,6 @@ final class ServiceContainerIsolationTests: XCTestCase {
 
     private func sent(_ server: ScriptedHTTPServer, _ prefix: String) -> [String] {
         server.requests.filter { $0.path.hasPrefix(prefix) }
-            .map { "\($0.path) \($0.headers["x-emby-token"] ?? "-")" }
+            .map { "\($0.path) \($0.token ?? "-")" }
     }
 }

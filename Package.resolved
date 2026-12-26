@@ -1,33 +1,123 @@
 {
-  "originHash" : "649834ed178b6e6b7d8f6bc36a5e4ce6850f73ecbf097955ce1131897631a22e",
-  "pins" : [
+  "originHash": "719d22f868b11ca967e99c423a58ab2395ee3274ce1a16d809859fec5009c399",
+  "pins": [
     {
-      "identity" : "alamofire",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/Alamofire/Alamofire.git",
-      "state" : {
-        "revision" : "7595cbcf59809f9977c5f6378500de2ad73b7ddb",
-        "version" : "5.12.0"
+      "identity": "alamofire",
+      "kind": "remoteSourceControl",
+      "location": "https://github.com/Alamofire/Alamofire.git",
+      "state": {
+        "revision": "7595cbcf59809f9977c5f6378500de2ad73b7ddb",
+        "version": "5.12.0"
       }
     },
     {
-      "identity" : "kingfisher",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/onevcat/Kingfisher.git",
-      "state" : {
-        "revision" : "410984bf301f4fa224fe56277b3f8672cc465c79",
-        "version" : "8.11.0"
+      "identity": "bettersafariview",
+      "kind": "remoteSourceControl",
+      "location": "https://github.com/stleamist/BetterSafariView.git",
+      "state": {
+        "revision": "884533749e55949b2566030948c6fdbe2873ed0c",
+        "version": "2.4.2"
       }
     },
     {
-      "identity" : "swiftybeaver",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/SwiftyBeaver/SwiftyBeaver.git",
-      "state" : {
-        "revision" : "8cba041db09596183331d123f337d0eb2e6e8e91",
-        "version" : "2.1.1"
+      "identity": "jellyfinsdk",
+      "kind": "remoteSourceControl",
+      "location": "https://github.com/qtmleap/JellyfinSDK.git",
+      "state": {
+        "revision": "73e7e5ad67da591033a0329c6dde50ccd5e6aa41",
+        "version": "0.2.1"
+      }
+    },
+    {
+      "identity": "keychainaccess",
+      "kind": "remoteSourceControl",
+      "location": "https://github.com/kishikawakatsumi/KeychainAccess.git",
+      "state": {
+        "revision": "84e546727d66f1adc5439debad16270d0fdd04e7",
+        "version": "4.2.2"
+      }
+    },
+    {
+      "identity": "kingfisher",
+      "kind": "remoteSourceControl",
+      "location": "https://github.com/onevcat/Kingfisher.git",
+      "state": {
+        "revision": "410984bf301f4fa224fe56277b3f8672cc465c79",
+        "version": "8.11.0"
+      }
+    },
+    {
+      "identity": "licenselist",
+      "kind": "remoteSourceControl",
+      "location": "https://github.com/cybozu/LicenseList.git",
+      "state": {
+        "revision": "ee1e897acb2c8f3061fca4434cb702e8ddb7a72c",
+        "version": "2.5.0"
+      }
+    },
+    {
+      "identity": "quantumleap",
+      "kind": "remoteSourceControl",
+      "location": "https://github.com/qtmleap/QuantumLeap.git",
+      "state": {
+        "revision": "4070b8707b824c3264f2cd1bb672a81aea8318a3",
+        "version": "1.0.1"
+      }
+    },
+    {
+      "identity": "siren",
+      "kind": "remoteSourceControl",
+      "location": "https://github.com/ArtSabintsev/Siren.git",
+      "state": {
+        "revision": "d43c63eff4114f9de0bdaa1f4e786029b0513362",
+        "version": "7.0.3"
+      }
+    },
+    {
+      "identity": "swift-clocks",
+      "kind": "remoteSourceControl",
+      "location": "https://github.com/pointfreeco/swift-clocks.git",
+      "state": {
+        "revision": "73807e1965e3c35519a993eaeb01cee0c4c5dfa8",
+        "version": "1.1.2"
+      }
+    },
+    {
+      "identity": "swift-concurrency-extras",
+      "kind": "remoteSourceControl",
+      "location": "https://github.com/pointfreeco/swift-concurrency-extras",
+      "state": {
+        "revision": "8a4260f7373493435bd21194585c95b72bfdd401",
+        "version": "1.4.3"
+      }
+    },
+    {
+      "identity": "swift-issue-reporting",
+      "kind": "remoteSourceControl",
+      "location": "https://github.com/pointfreeco/swift-issue-reporting",
+      "state": {
+        "revision": "b23bb4493c439d3e05152bc167014235ba3d47fc",
+        "version": "2.1.2"
+      }
+    },
+    {
+      "identity": "swiftui-introspect",
+      "kind": "remoteSourceControl",
+      "location": "https://github.com/siteline/swiftui-introspect.git",
+      "state": {
+        "revision": "a2b5e92c15dbfe009b48df15cb830e868c723ed4",
+        "version": "27.2.0"
+      }
+    },
+    {
+      "identity": "swiftybeaver",
+      "kind": "remoteSourceControl",
+      "location": "https://github.com/SwiftyBeaver/SwiftyBeaver.git",
+      "state": {
+        "revision": "8cba041db09596183331d123f337d0eb2e6e8e91",
+        "version": "2.1.1"
       }
     }
   ],
-  "version" : 3
+  "version": 3
 }

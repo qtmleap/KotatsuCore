@@ -247,7 +247,7 @@ final class ScopedAccountTests: XCTestCase {
 
         let logoutA = f.servers[0].requests.filter { $0.path == "/Sessions/Logout" }
         XCTAssertEqual(logoutA.count, 1)
-        XCTAssertEqual(logoutA.first?.headers["x-emby-token"], "ta")
+        XCTAssertEqual(logoutA.first?.token, "ta")
         XCTAssertTrue(f.servers[1].requests.isEmpty)
         // B was current; removing A must not clear B's shared client.
         XCTAssertEqual(f.http.accessToken, "tb")
@@ -321,7 +321,7 @@ final class ScopedAccountTests: XCTestCase {
         let request = try XCTUnwrap(f.servers[1].requests.first)
         XCTAssertEqual(request.method, "GET")
         XCTAssertEqual(request.path, "/Users/Public")
-        XCTAssertNil(request.headers["x-emby-token"])
+        XCTAssertNil(request.token)
         XCTAssertFalse(request.headers["authorization"]?.contains("Token=") ?? false)
         XCTAssertNil(request.headers["cookie"])
         XCTAssertEqual(f.http.server.url, active.url, "active client must not be retargeted")
@@ -355,14 +355,14 @@ final class ScopedAccountTests: XCTestCase {
         let unauthorized401 = await f.service.validateStoredSession(for: ua)
         XCTAssertEqual(unauthorized401, .unauthorized)
         status.value = 403
-        let unauthorized403 = await f.service.validateStoredSession(for: ua)
-        XCTAssertEqual(unauthorized403, .unauthorized)
+        let forbidden = await f.service.validateStoredSession(for: ua)
+        XCTAssertEqual(forbidden, .forbidden)
         status.value = 503
         let serverError = await f.service.validateStoredSession(for: ua)
         XCTAssertEqual(serverError, .unreachable)
 
-        let validated = f.servers[0].requests.filter { $0.path == "/Users/u" }
-        XCTAssertEqual(validated.first?.headers["x-emby-token"], "t")
+        let validated = f.servers[0].requests.filter { $0.path == "/Users/Me" }
+        XCTAssertEqual(validated.first?.token, "t")
     }
 
     func testValidateStoredSessionUnreachableWhenNothingListens() async throws {
@@ -395,7 +395,7 @@ final class ScopedAccountTests: XCTestCase {
         let request = try XCTUnwrap(f.servers[0].requests.first)
         XCTAssertEqual(request.method, "POST")
         XCTAssertEqual(request.path, "/Sessions/Logout")
-        XCTAssertEqual(request.headers["x-emby-token"], "transient")
+        XCTAssertEqual(request.token, "transient")
     }
 
     func testAuthRequestsDoNotFollowRedirectsOutOfScope() async throws {
@@ -612,7 +612,7 @@ extension ScopedAccountTests {
         let result = try await f.service.authenticate(server: target, username: "u", password: "p")
         XCTAssertEqual(result.accessToken, "new")
         let request = try XCTUnwrap(f.servers[0].requests.first)
-        XCTAssertNil(request.headers["x-emby-token"])
+        XCTAssertNil(request.token)
         XCTAssertFalse(request.headers["authorization"]?.contains("old-session-token") ?? false)
         XCTAssertEqual(
             f.http.accessToken, "old-session-token", "shared client must not be retargeted")
@@ -667,8 +667,7 @@ extension ScopedAccountTests {
         XCTAssertEqual(token, "new")
         XCTAssertEqual(stored.count, 1)
         XCTAssertEqual(
-            f.servers[0].requests.last { $0.path == "/Sessions/Logout" }?.headers["x-emby-token"],
-            "old")
+            f.servers[0].requests.last { $0.path == "/Sessions/Logout" }?.token, "old")
     }
 
     func testConcurrentAddUsersOnSharedDefaultsLoseNoAccount() async throws {

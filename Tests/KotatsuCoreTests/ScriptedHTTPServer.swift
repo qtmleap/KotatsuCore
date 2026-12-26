@@ -10,6 +10,10 @@ final class ScriptedHTTPServer: @unchecked Sendable {
         let path: String
         let headers: [String: String]
         var body: Data = Data()
+        /// The access token in the `Authorization` header.
+        var token: String? {
+            headers["authorization"]?.firstMatch(of: /\bToken="([^"]*)"/).map { String($0.1) }
+        }
     }
     struct Response: Sendable {
         var status: Int = 200

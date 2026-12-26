@@ -120,7 +120,8 @@ final class StorageFaultTests: XCTestCase {
         try f.seed([f.a])
         f.storage.seed("old-legacy", "token:shared")
         f.storage.failWrites = [JellyfinAccountStore.tokenKey(f.a)]
-        XCTAssertEqual(store.migrateLegacyTokens(), ["shared"])
+        XCTAssertEqual(store.token(for: f.a), "old-legacy", "unresolved, so still in use")
+        XCTAssertEqual(f.storage.raw("token:shared"), "old-legacy")
 
         f.storage.failWrites = []
         // The migration attempt in addAccount fails once; its fresh write then
@@ -146,7 +147,7 @@ final class StorageFaultTests: XCTestCase {
         try f.seed([f.a])
         f.storage.seed("old-legacy", "token:shared")
         f.storage.failRemovals = ["token:shared"]
-        store.migrateLegacyTokens()
+        _ = store.users()  // migrates
         XCTAssertEqual(f.storage.raw(JellyfinAccountStore.tokenKey(f.a)), "old-legacy")
         XCTAssertEqual(f.storage.raw("token:shared"), "old-legacy", "deletion was injected to fail")
 

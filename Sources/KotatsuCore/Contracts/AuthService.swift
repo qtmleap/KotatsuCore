@@ -4,7 +4,7 @@ public protocol AuthService: Sendable {
     func discoverServer(url: URL) async throws -> Server
     /// Discovers a server from an address as typed, trying each candidate of
     /// `ServerURLNormalizer`. The returned server uses the URL that answered,
-    /// which is plain `http` when `https` did not.
+    /// which is plain `http` only for a local or private host whose `https` failed.
     func discoverServer(input: String) async throws -> Server
     func authenticate(
         server: Server, username: String, password: String

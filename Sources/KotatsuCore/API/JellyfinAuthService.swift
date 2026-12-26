@@ -1,6 +1,5 @@
-import Alamofire
 import Foundation
-import os
+import JellyfinSDK
 
 /// Real `AuthService` implementation backed by a `JellyfinHTTPClient` for
 /// the active session, plus a Keychain-backed store of previously
@@ -10,19 +9,8 @@ import os
 /// services that must stay with one account; `ServiceContainer` gives this one its
 /// own.
 public actor JellyfinAuthService: AuthService {
-    private struct AuthenticateByNameBody: Encodable, Sendable {
-        let username: String
-        let password: String
-
-        private enum CodingKeys: String, CodingKey {
-            case username = "Username"
-            case password = "Pw"
-        }
-    }
-
     private let http: JellyfinHTTPClient
     private let store: JellyfinAccountStore
-    private let logger = Logger(subsystem: "app.jellyfin.tvos", category: "auth")
 
     /// Called when the server answers a request that carried a token with 401.
     /// Consumers of the service can wire this to sign out or prompt for
@@ -53,11 +41,16 @@ public actor JellyfinAuthService: AuthService {
         defaults: UserDefaults = .standard
     ) {
         self.http = http
-        self.store = JellyfinAccountStore(keychain: keychain, defaults: defaults)
+        self.store = JellyfinAccountStore(
+            keychain: SecureKeychainSecretStore(
+                service: keychain.service, accessibility: .afterFirstUnlock,
+                accessGroup: keychain.accessGroup),
+            defaults: defaults)
     }
 
     /// Storage-injecting initializer for fault-injection tests.
-    init(http: JellyfinHTTPClient, storage: any CredentialStorage, defaults: sending UserDefaults) {
+    init(http: JellyfinHTTPClient, storage: any JellyfinSecretStore, defaults: sending UserDefaults)
+    {
         self.http = http
         self.store = JellyfinAccountStore(keychain: storage, defaults: defaults)
     }
@@ -65,20 +58,23 @@ public actor JellyfinAuthService: AuthService {
     /// The in-flight profile refresh, so tests can await it instead of sleeping.
     var pendingProfileRefresh: Task<Void, Never>? { refreshTask }
 
-    // MARK: - Anonymous requests
+    // MARK: - Requests outside the session
 
-    /// Auth, Quick Connect and discovery never touch the shared client: each
-    /// call uses a fresh anonymous snapshot, so a token left on the client by
-    /// the previous session can neither be sent to the target server nor race
-    /// with media requests while the client is retargeted.
-    private func anonymous<T: Decodable & Sendable>(
-        _ method: String, server: Server, path: String,
-        query: [URLQueryItem] = [], body: Data? = nil, as type: T.Type
-    ) async throws -> T {
-        let snapshot = JellyfinSnapshotRequest(
-            server: server, accessToken: nil, deviceId: http.deviceId)
-        return try await snapshot.performDecoding(
-            method, path: path, query: query, body: body, as: type)
+    /// Sign-in, discovery and account checks never touch the shared client: each
+    /// uses a client of its own, so a token left by the previous session can
+    /// neither be sent to the target server nor race with media requests while
+    /// the shared client is retargeted.
+    private func isolatedClient(
+        _ server: Server, accessToken: String? = nil
+    ) -> JellyfinClient {
+        .isolated(server: server, accessToken: accessToken, deviceId: http.deviceId)
+    }
+
+    private func signInService(
+        _ server: Server, transport: any JellyfinTransport = JellyfinClient.isolatedTransport
+    ) -> JellyfinSDK.JellyfinAuthService {
+        JellyfinSDK.JellyfinAuthService(
+            client: isolatedClient(server), store: store.credentials, transport: transport)
     }
 
     // MARK: - Discovery
@@ -89,10 +85,10 @@ public actor JellyfinAuthService: AuthService {
     /// be refused for that endpoint anyway; the caller should enter the
     /// canonical URL.
     public func discoverServer(url: URL) async throws -> Server {
-        let probe = Server(id: "", name: "", url: url)
-        let info: SystemInfoPublicDTO = try await anonymous(
-            "GET", server: probe, path: "/System/Info/Public", as: SystemInfoPublicDTO.self)
-        return info.toDomain(serverURL: url)
+        let client = isolatedClient(Server(id: "", name: "", url: url))
+        return try await JellyfinAPIError.translating {
+            try await client.send(PublicSystemInfoRequest())
+        }.toDomain(serverURL: url)
     }
 
     // MARK: - Authentication
@@ -100,23 +96,41 @@ public actor JellyfinAuthService: AuthService {
     public func authenticate(
         server: Server, username: String, password: String
     ) async throws -> (user: UserProfile, accessToken: String) {
-        let body = try JellyfinJSON.encoder.encode(
-            AuthenticateByNameBody(username: username, password: password))
-        let result: AuthenticationResultDTO = try await anonymous(
-            "POST", server: server, path: "/Users/AuthenticateByName", body: body,
-            as: AuthenticationResultDTO.self)
-        guard let user = result.user else {
-            throw JellyfinAPIError.missingField("User")
+        let recorder = ResponseRecorder()
+        let service = signInService(server, transport: recorder)
+        let session = try await JellyfinAPIError.translating {
+            try await service.authenticate(
+                serverURL: server.url, serverInfo: nil, username: username, password: password)
         }
-        return (user.toDomain(server: server), result.accessToken)
+        return (try signedInUser(recorder, server: server), session.accessToken)
+    }
+
+    /// The whole user of the sign-in response `recorder` saw last.
+    private func signedInUser(
+        _ recorder: ResponseRecorder, server: Server
+    ) throws -> UserProfile {
+        let result: AuthenticationResultDTO
+        do {
+            result = try JellyfinJSON.decoder.decode(
+                AuthenticationResultDTO.self, from: recorder.body)
+        } catch {
+            throw JellyfinAPIError.decoding(underlying: AppLogger.errorKind(error))
+        }
+        guard let user = result.user else { throw JellyfinAPIError.missingField("User") }
+        return user.toDomain(server: server)
     }
 
     // MARK: - Quick Connect
 
     public func initiateQuickConnect(server: Server) async throws -> QuickConnectSession {
-        let result: QuickConnectResultDTO = try await anonymous(
-            "POST", server: server, path: "/QuickConnect/Initiate", as: QuickConnectResultDTO.self)
-        return result.toDomain()
+        let service = signInService(server)
+        let session = try await JellyfinAPIError.translating {
+            try await service.initiateQuickConnect(serverURL: server.url)
+        }
+        return QuickConnectSession(
+            code: session.code, secret: session.secret,
+            // Jellyfin does not send an explicit expiry; documented default is 10 minutes.
+            expiresAt: Date().addingTimeInterval(600))
     }
 
     /// Throws a `JellyfinAPIError` when the poll or the token exchange fails;
@@ -128,37 +142,24 @@ public actor JellyfinAuthService: AuthService {
     {
         try Task.checkCancellation()
         guard Date() < session.expiresAt else { return .expired }
-        let poll: QuickConnectResultDTO
-        do {
-            poll = try await anonymous(
-                "GET", server: server, path: "/QuickConnect/Connect",
-                query: [URLQueryItem(name: "Secret", value: session.secret)],
-                as: QuickConnectResultDTO.self)
-        } catch JellyfinAPIError.notFound {
-            // Jellyfin answers 404 once it no longer knows the secret.
-            return .expired
+        let recorder = ResponseRecorder()
+        let service = signInService(server, transport: recorder)
+        let status = try await JellyfinAPIError.translating {
+            try await service.pollQuickConnect(
+                JellyfinSDK.QuickConnectSession(
+                    secret: session.secret, code: session.code, serverURL: server.url),
+                serverInfo: nil)
         }
-        guard poll.authenticated == true else { return .pending }
-        // Exchange the secret for a real access token.
-        let body = try JellyfinJSON.encoder.encode(
-            AuthenticateWithQuickConnectRequest.Body(secret: session.secret))
-        let auth: AuthenticationResultDTO
-        do {
-            auth = try await anonymous(
-                "POST", server: server, path: "/Users/AuthenticateWithQuickConnect", body: body,
-                as: AuthenticationResultDTO.self)
-        } catch JellyfinAPIError.notFound {
-            // The secret expired between the approval and the exchange.
-            return .expired
-        }
-        guard let userDTO = auth.user else {
-            throw JellyfinAPIError.missingField("User")
-        }
-        let profile = userDTO.toDomain(server: server)
         // The caller commits the account after validating its active sign-in flow,
         // just as with username/password authentication.
         try Task.checkCancellation()
-        return .authenticated(profile, accessToken: auth.accessToken)
+        switch status {
+        case .pending: return .pending
+        case .expired: return .expired
+        case .authenticated(let signedIn):
+            return .authenticated(
+                try signedInUser(recorder, server: server), accessToken: signedIn.accessToken)
+        }
     }
 
     // MARK: - User store
@@ -206,13 +207,12 @@ public actor JellyfinAuthService: AuthService {
     /// when the selection, account or token changed in the meantime.
     private func startProfileRefresh(for user: StoredUser, token: String) {
         let generation = selectionGeneration
-        let snapshot = JellyfinSnapshotRequest(
-            server: user.server, accessToken: token, deviceId: http.deviceId)
+        let client = isolatedClient(user.server, accessToken: token)
         refreshTask = Task { [weak self] in
             do {
-                let data = try await snapshot.perform(
-                    "GET", path: "/Users/" + JellyfinSnapshotRequest.pathSegment(user.profile.id))
-                let dto = try JellyfinJSON.decoder.decode(UserDTO.self, from: data)
+                let dto = try await JellyfinAPIError.translating {
+                    try await client.send(AccountProfileRequest(userId: user.profile.id))
+                }
                 try Task.checkCancellation()
                 await self?.applyRefreshedProfile(
                     dto, for: user, token: token, generation: generation)
@@ -250,9 +250,10 @@ public actor JellyfinAuthService: AuthService {
         // so a same-account sign-in added while the remote logout is in
         // flight can never be deleted by this call. A failure leaves the
         // account, the selection and the remote session as they were.
+        let isCurrent = store.currentAccountKeyValue == account.accountKey
         let removed = try store.removeAccount(account)
-        if store.currentAccountKeyValue == account.accountKey {
-            store.clearCurrent()
+        if isCurrent {
+            store.clearCurrent()  // the SDK leaves a pointer to a missing row
             selectionGeneration += 1
             refreshTask?.cancel()
             refreshTask = nil
@@ -284,48 +285,31 @@ public actor JellyfinAuthService: AuthService {
     // MARK: - Anonymous directory & session checks
 
     public func listPublicUsers(server: Server) async throws -> [UserProfile] {
-        let snapshot = JellyfinSnapshotRequest(
-            server: server, accessToken: nil, deviceId: http.deviceId)
-        let data = try await snapshot.perform("GET", path: "/Users/Public")
-        let dtos: [UserDTO]
-        do {
-            dtos = try JellyfinJSON.decoder.decode([UserDTO].self, from: data)
-        } catch {
-            throw JellyfinAPIError.decoding(underlying: AppLogger.errorKind(error))
-        }
-        return dtos.map { $0.toDomain(server: server) }
+        let client = isolatedClient(server)
+        return try await JellyfinAPIError.translating {
+            try await client.send(PublicUsersRequest())
+        }.map { $0.toDomain(server: server) }
     }
 
-    /// Validates the stored token against `/Users/{id}` and requires the
+    /// Validates the stored token against `/Users/Me` and requires the
     /// response to be that exact user. A cancelled caller MUST discard the
     /// result: cancellation is reported as `.unreachable`, never as a verdict
     /// on the token (callers should check `Task.isCancelled` afterwards).
     public func validateStoredSession(for account: StoredUser) async -> StoredSessionStatus {
-        guard let stored = store.storedAccount(account),
-            let token = store.token(for: stored)
-        else { return .unauthorized }
-        let snapshot = JellyfinSnapshotRequest(
-            server: stored.server, accessToken: token, deviceId: http.deviceId)
-        do {
-            let data = try await snapshot.perform(
-                "GET", path: "/Users/" + JellyfinSnapshotRequest.pathSegment(stored.profile.id))
-            guard let dto = try? JellyfinJSON.decoder.decode(UserDTO.self, from: data) else {
-                return .unreachable
-            }
-            return dto.id.caseInsensitiveCompare(stored.profile.id) == .orderedSame
-                ? .valid : .unauthorized
-        } catch JellyfinAPIError.unauthorized, JellyfinAPIError.forbidden, JellyfinAPIError.notFound
+        guard let stored = store.storedAccount(account) else { return .unauthorized }
+        switch await signInService(stored.server)
+            .validateStoredSession(of: JellyfinAccount(stored))
         {
-            return .unauthorized
-        } catch {
-            return .unreachable
+        case .valid: return .valid
+        case .unauthorized: return .unauthorized
+        case .forbidden: return .forbidden
+        case .unreachable: return .unreachable
         }
     }
 
     public func discardSession(server: Server, accessToken: String) async {
-        let snapshot = JellyfinSnapshotRequest(
-            server: server, accessToken: accessToken, deviceId: http.deviceId)
-        _ = try? await snapshot.perform("POST", path: "/Sessions/Logout")
+        _ = try? await isolatedClient(server, accessToken: accessToken)
+            .send(AccountLogoutRequest())
     }
 
     public func addUser(_ user: UserProfile, server: Server, accessToken: String) async throws {

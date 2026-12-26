@@ -9,7 +9,8 @@ public struct JellyfinImageAuth: Sendable {
     /// Exact server scope (scheme / host / effective port / base path). The
     /// deprecated host-based initializer derives a strict HTTPS, port 443,
     /// root-path scope from `host`.
-    let scope: ServerScope
+    /// nil when `host` is not a host; credentials are then never attached.
+    let scope: ServerScope?
     /// The `Authorization: MediaBrowser …` header value.
     public let headerValue: String
 
@@ -30,7 +31,7 @@ public struct JellyfinImageAuth: Sendable {
     public init(host: String, headerValue: String) {
         let lowered = host.lowercased()
         self.host = lowered
-        self.scope = ServerScope(scheme: "https", host: lowered, port: 443, basePath: "")
+        self.scope = URL(string: "https://\(lowered)").flatMap(ServerScope.init(url:))
         self.headerValue = headerValue
     }
 }
@@ -90,7 +91,7 @@ public enum JellyfinKingfisher {
         let scope = auth.scope
         let header = auth.headerValue
         return AnyModifier { request in
-            guard scope.contains(request.url) else { return request }
+            guard let scope, scope.contains(request.url) else { return request }
             var modified = request
             modified.setValue(header, forHTTPHeaderField: "Authorization")
             return modified
@@ -105,8 +106,8 @@ public enum JellyfinKingfisher {
         }
     }
 
-    static func stripAuthIfOutOfScope(_ request: URLRequest, scope: ServerScope) -> URLRequest {
-        guard !scope.contains(request.url) else { return request }
+    static func stripAuthIfOutOfScope(_ request: URLRequest, scope: ServerScope?) -> URLRequest {
+        if let scope, scope.contains(request.url) { return request }
         var stripped = request
         stripped.setValue(nil, forHTTPHeaderField: "Authorization")
         stripped.setValue(nil, forHTTPHeaderField: "X-Emby-Token")
