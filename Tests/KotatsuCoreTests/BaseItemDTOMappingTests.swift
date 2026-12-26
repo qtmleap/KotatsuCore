@@ -140,6 +140,80 @@ final class BaseItemDTOMappingTests: XCTestCase {
         XCTAssertNil(mapped.logoURL)
     }
 
+    // MARK: - Series name
+
+    func testOnlyEpisodesCarryASeriesName() throws {
+        let server = try makeServer("https://h")
+        let episode = try item(#"{"Id":"ep","Type":"Episode","SeriesName":"Show"}"#)
+        XCTAssertEqual(episode.toMediaItem(server: server).seriesName, "Show")
+
+        let movie = try item(#"{"Id":"m","Type":"Movie","SeriesName":"Show"}"#)
+        XCTAssertNil(movie.toMediaItem(server: server).seriesName)
+        XCTAssertNil(
+            try item(#"{"Id":"ep","Type":"Episode"}"#).toMediaItem(server: server).seriesName)
+    }
+
+    // MARK: - People and studios
+
+    func testPeopleMapToDomainWithAPortraitOnlyWhenTagged() throws {
+        let detail = try item(
+            """
+            {"Id":"m","Type":"Movie","People":[
+              {"Id":"a","Name":"Actor","Role":"Hero","Type":"Actor","PrimaryImageTag":"t"},
+              {"Id":"d","Name":"Director","Role":" ","Type":"Director"}]}
+            """
+        ).toDetail(server: makeServer("https://h/jf"))
+
+        XCTAssertEqual(detail.people.map(\.id), ["a", "d"])
+        XCTAssertEqual(detail.people.map(\.name), ["Actor", "Director"])
+        XCTAssertEqual(detail.people.map(\.role), ["Hero", nil])
+        XCTAssertEqual(detail.people.map(\.type), ["Actor", "Director"])
+        let portrait = detail.people.first?.imageURL
+        XCTAssertEqual(portrait?.path, "/jf/Items/a/Images/Primary")
+        XCTAssertEqual(query(portrait)["tag"], "t")
+        XCTAssertEqual(query(portrait)["maxWidth"], "300")
+        XCTAssertNil(detail.people.last?.imageURL)
+    }
+
+    func testUnusableAndRepeatedPeopleAreDropped() throws {
+        let detail = try item(
+            """
+            {"Id":"m","People":[
+              {"Name":"No ID"},
+              {"Id":"blank","Name":"  "},
+              {"Id":"p","Name":"Both","Type":"Director"},
+              {"Id":"p","Name":"Both","Type":"Writer"}]}
+            """
+        ).toDetail(server: makeServer("https://h"))
+
+        XCTAssertEqual(detail.people.map(\.id), ["p"])
+        XCTAssertEqual(detail.people.first?.type, "Director")
+    }
+
+    func testStudiosAreTrimmedAndEmptyNamesDropped() throws {
+        let detail = try item(
+            #"{"Id":"m","Studios":[{"Name":" A "},{"Name":""},{"Id":"x"},{"Name":"B"}]}"#
+        ).toDetail(server: makeServer("https://h"))
+        XCTAssertEqual(detail.studios, ["A", "B"])
+    }
+
+    func testDetailWithoutCreditsHasEmptyLists() throws {
+        let detail = try item(#"{"Id":"m"}"#).toDetail(server: makeServer("https://h"))
+        XCTAssertTrue(detail.people.isEmpty)
+        XCTAssertTrue(detail.studios.isEmpty)
+    }
+
+    func testDetailEncodedBeforeCreditsExistedStillDecodes() throws {
+        let detail = MediaDetail(item: MediaItem(id: "m", kind: .movie, title: "M"))
+        var object = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(detail)) as? [String: Any])
+        object.removeValue(forKey: "people")
+        object.removeValue(forKey: "studios")
+        let decoded = try JSONDecoder().decode(
+            MediaDetail.self, from: JSONSerialization.data(withJSONObject: object))
+        XCTAssertEqual(decoded, detail)
+    }
+
     private func query(_ url: URL?) -> [String: String] {
         let items =
             url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?.queryItems ?? []

@@ -10,6 +10,9 @@ public struct MediaDetail: Sendable, Codable, Identifiable, Hashable {
     /// of episodes across every season. Nil for movies / items where the
     /// server didn't return the field.
     public let episodeCount: Int?
+    /// Cast and crew in the server's billing order, one entry per person.
+    public let people: [MediaPerson]
+    public let studios: [String]
 
     public var id: String { item.id }
 
@@ -19,7 +22,9 @@ public struct MediaDetail: Sendable, Codable, Identifiable, Hashable {
         genres: [String] = [],
         tagline: String? = nil,
         mediaSources: [MediaSourceInfo] = [],
-        episodeCount: Int? = nil
+        episodeCount: Int? = nil,
+        people: [MediaPerson] = [],
+        studios: [String] = []
     ) {
         self.item = item
         self.overview = overview
@@ -27,6 +32,47 @@ public struct MediaDetail: Sendable, Codable, Identifiable, Hashable {
         self.tagline = tagline
         self.mediaSources = mediaSources
         self.episodeCount = episodeCount
+        self.people = people
+        self.studios = studios
+    }
+
+    /// Accepts details encoded before `people` and `studios` existed.
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            item: try c.decode(MediaItem.self, forKey: .item),
+            overview: try c.decodeIfPresent(String.self, forKey: .overview),
+            genres: try c.decode([String].self, forKey: .genres),
+            tagline: try c.decodeIfPresent(String.self, forKey: .tagline),
+            mediaSources: try c.decode([MediaSourceInfo].self, forKey: .mediaSources),
+            episodeCount: try c.decodeIfPresent(Int.self, forKey: .episodeCount),
+            people: try c.decodeIfPresent([MediaPerson].self, forKey: .people) ?? [],
+            studios: try c.decodeIfPresent([String].self, forKey: .studios) ?? []
+        )
+    }
+}
+
+public struct MediaPerson: Sendable, Codable, Identifiable, Hashable {
+    public let id: String
+    public let name: String
+    /// Character name for actors. Nil when the server sends none.
+    public let role: String?
+    /// Jellyfin's person kind (`"Actor"`, `"Director"`, `"Writer"`, ...).
+    public let type: String?
+    public let imageURL: URL?
+
+    public init(
+        id: String,
+        name: String,
+        role: String? = nil,
+        type: String? = nil,
+        imageURL: URL? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.role = role
+        self.type = type
+        self.imageURL = imageURL
     }
 }
 

@@ -180,7 +180,8 @@ extension BaseItemDTO {
             isFavorite: userData?.isFavorite ?? false,
             isWatched: userData?.played ?? false,
             trickplay: tp,
-            trickplayTileBaseURL: tpBase
+            trickplayTileBaseURL: tpBase,
+            seriesName: kind == .episode ? seriesName : nil
         )
     }
 
@@ -191,8 +192,33 @@ extension BaseItemDTO {
             genres: genres ?? [],
             tagline: taglines?.first,
             mediaSources: (mediaSources ?? []).map { $0.toDomain(server: server) },
-            episodeCount: recursiveItemCount
+            episodeCount: recursiveItemCount,
+            people: mappedPeople(server: server),
+            studios: (studios ?? []).compactMap { Self.trimmed($0.name) }
         )
+    }
+
+    /// Jellyfin lists someone once per credit (director and writer, say) under
+    /// one ID; only the first, highest-billed entry is kept.
+    private func mappedPeople(server: Server) -> [MediaPerson] {
+        var seen: Set<String> = []
+        return (people ?? []).compactMap { person in
+            guard let personId = person.id, !personId.isEmpty,
+                let name = Self.trimmed(person.name), seen.insert(personId).inserted
+            else { return nil }
+            let portrait = Self.trimmed(person.primaryImageTag).flatMap { tag in
+                Self.makeImageURL(
+                    itemId: personId, kind: "Primary", tag: tag, server: server, maxWidth: 300)
+            }
+            return MediaPerson(
+                id: personId, name: name, role: Self.trimmed(person.role),
+                type: Self.trimmed(person.type), imageURL: portrait)
+        }
+    }
+
+    private static func trimmed(_ value: String?) -> String? {
+        let text = value?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text?.isEmpty == false ? text : nil
     }
 
     public func toEpisode(server: Server) -> Episode {

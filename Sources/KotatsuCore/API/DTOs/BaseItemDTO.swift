@@ -51,6 +51,10 @@ public struct BaseItemDTO: Codable, Sendable, Hashable {
     public let recursiveItemCount: Int?
 
     public let mediaSources: [MediaSourceDTO]?
+    /// Cast and crew. Requires `Fields=People`.
+    public let people: [BaseItemPersonDTO]?
+    /// Requires `Fields=Studios`.
+    public let studios: [NameGuidPairDTO]?
 
     /// Nested `{mediaSourceId: {widthAsString: {tile grid metadata}}}`. Empty
     /// dict when the server hasn't generated trickplay for this item; nil
@@ -91,6 +95,8 @@ public struct BaseItemDTO: Codable, Sendable, Hashable {
         case childCount = "ChildCount"
         case recursiveItemCount = "RecursiveItemCount"
         case mediaSources = "MediaSources"
+        case people = "People"
+        case studios = "Studios"
         case trickplay = "Trickplay"
     }
 
@@ -106,6 +112,33 @@ public struct BaseItemDTO: Codable, Sendable, Hashable {
     public var runtimeSeconds: Int? {
         guard let ticks = runTimeTicks else { return nil }
         return Int(ticks / 10_000_000)
+    }
+}
+
+/// One entry of `People`. Every field is optional so that a single malformed
+/// entry cannot fail the whole item.
+public struct BaseItemPersonDTO: Codable, Sendable, Hashable {
+    public let id: String?
+    public let name: String?
+    public let role: String?
+    public let type: String?
+    public let primaryImageTag: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case id = "Id"
+        case name = "Name"
+        case role = "Role"
+        case type = "Type"
+        case primaryImageTag = "PrimaryImageTag"
+    }
+}
+
+/// `NameGuidPair`, used by `Studios`. Only the name is shown.
+public struct NameGuidPairDTO: Codable, Sendable, Hashable {
+    public let name: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case name = "Name"
     }
 }
 
