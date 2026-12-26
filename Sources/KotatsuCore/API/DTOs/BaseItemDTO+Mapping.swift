@@ -225,7 +225,7 @@ extension BaseItemDTO {
             seriesId: seriesId ?? fallbackSeriesId ?? "",
             number: indexNumber ?? 0,
             name: name ?? "Season",
-            episodeCount: childCount ?? 0,
+            episodeCount: childCount,
             posterURL: imageURL(kind: "Primary", server: server, maxWidth: 400)
         )
     }

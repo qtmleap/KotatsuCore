@@ -813,7 +813,6 @@ final class SyncPlayWireTests: XCTestCase {
 
     // MARK: - DTO metadata characterization
 
-    /// Characterizes decoded GroupId, PlaylistItemId, When, EmittedAt and null positions.
     func testCommandMetadataDecodesFromFullWireShape() throws {
         let frame = SyncPlayWireFrames.command(
             "Pause", groupId: "group-1", playlistItemId: "pl-9", ticks: nil)

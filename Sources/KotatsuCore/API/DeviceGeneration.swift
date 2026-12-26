@@ -174,10 +174,10 @@ public struct SubtitleProfileDescriptor: Sendable, Hashable {
 
         public var displayName: String {
             switch self {
-            case .external: return "外部"
+            case .external: return "External"
             case .hls: return "HLS"
-            case .encode: return "焼き込み"
-            case .embed: return "埋め込み"
+            case .encode: return "Burn-in"
+            case .embed: return "Embedded"
             }
         }
     }

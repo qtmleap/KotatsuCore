@@ -88,6 +88,29 @@ final class BaseItemDTOMappingTests: XCTestCase {
         XCTAssertNil(try item(#"{"Id":"i"}"#).preferredTrickplay())
     }
 
+    // MARK: - Season episode count
+
+    func testSeasonWithoutChildCountHasAnUnknownEpisodeCount() throws {
+        let season = try item(#"{"Id":"s1","Type":"Season","IndexNumber":1}"#)
+            .toSeason(server: makeServer("https://h"))
+        XCTAssertNil(season.episodeCount)
+        XCTAssertTrue(season.mayHaveEpisodes)
+    }
+
+    func testSeasonWithZeroChildCountIsConfirmedEmpty() throws {
+        let season = try item(#"{"Id":"s1","Type":"Season","ChildCount":0}"#)
+            .toSeason(server: makeServer("https://h"))
+        XCTAssertEqual(season.episodeCount, 0)
+        XCTAssertFalse(season.mayHaveEpisodes)
+    }
+
+    func testSeasonKeepsAPositiveChildCount() throws {
+        let season = try item(#"{"Id":"s1","Type":"Season","ChildCount":12}"#)
+            .toSeason(server: makeServer("https://h"))
+        XCTAssertEqual(season.episodeCount, 12)
+        XCTAssertTrue(season.mayHaveEpisodes)
+    }
+
     // MARK: - Episode artwork
 
     func testEpisodePrefersParentSeriesPosterAndLogo() throws {

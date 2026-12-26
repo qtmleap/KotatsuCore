@@ -166,8 +166,8 @@ extension JellyfinSyncPlayService {
         eventContinuation.yield(.disconnected)
     }
 
-    /// Compares with the name on the wire, not `SyncPlayGroup.name`, which
-    /// replaces a blank one. A blank request lets the server pick the name.
+    /// Compares with the name on the wire, ignoring case and surrounding
+    /// whitespace. A blank request lets the server pick the name.
     private static func matches(_ serverName: String?, requested: String) -> Bool {
         func key(_ name: String) -> String {
             name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

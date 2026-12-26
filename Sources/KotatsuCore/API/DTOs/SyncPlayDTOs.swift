@@ -18,13 +18,12 @@ public struct SyncPlayGroupInfoDTO: Codable, Sendable {
 
     public func toDomain() -> SyncPlayGroup {
         // Jellyfin sometimes returns an empty string for `GroupName` (older
-        // servers, or when a group was created with `GroupName=""`). Treat
-        // that as "no name provided" so the row shows a readable fallback
-        // instead of a blank cell.
-        let trimmed = (groupName ?? "").trimmingCharacters(in: .whitespaces)
-        return SyncPlayGroup(
+        // servers, or when a group was created with `GroupName=""`). A missing
+        // or blank name maps to "", so that the UI can show its own localized
+        // fallback.
+        SyncPlayGroup(
             id: groupId,
-            name: trimmed.isEmpty ? "(名称未設定)" : trimmed,
+            name: groupName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
             currentItemId: nil,
             participants: (participants ?? []).map { name in
                 SyncPlayParticipant(id: name, userName: name, isOnline: true)

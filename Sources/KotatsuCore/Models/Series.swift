@@ -5,11 +5,12 @@ public struct Season: Sendable, Codable, Identifiable, Hashable {
     public let seriesId: String
     public let number: Int
     public let name: String
-    public let episodeCount: Int
+    /// Nil when the server did not report a count, which does not mean zero.
+    public let episodeCount: Int?
     public let posterURL: URL?
 
     public init(
-        id: String, seriesId: String, number: Int, name: String, episodeCount: Int,
+        id: String, seriesId: String, number: Int, name: String, episodeCount: Int? = nil,
         posterURL: URL? = nil
     ) {
         self.id = id
@@ -19,6 +20,9 @@ public struct Season: Sendable, Codable, Identifiable, Hashable {
         self.episodeCount = episodeCount
         self.posterURL = posterURL
     }
+
+    /// False only when the server confirmed that the season is empty.
+    public var mayHaveEpisodes: Bool { episodeCount.map { $0 > 0 } ?? true }
 }
 
 public struct Episode: Sendable, Codable, Identifiable, Hashable {
