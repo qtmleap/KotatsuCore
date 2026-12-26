@@ -1,0 +1,4 @@
+# Test files already over 400 lines are capped per file by the "Check max file length" CI step,
+# which is stricter than a single SwiftLint threshold could be.
+disabled_rules:
+  - file_length

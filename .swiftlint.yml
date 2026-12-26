@@ -1,0 +1,90 @@
+# Based on the qtmleap .swiftlint.yml template. CI runs `swiftlint lint --strict`.
+included:
+  - Sources
+  - Tests
+
+excluded:
+  - .build
+  - DerivedData
+  - "*.xcodeproj"
+
+disabled_rules:
+  - trailing_comma
+  - todo
+  - nesting
+  # Layout and ordering are owned by swift-format (.swift-format).
+  - closure_parameter_position
+  - opening_brace
+  - sorted_imports
+  # Short local names are common in tests and JSON mapping; swift-format checks lowerCamelCase.
+  - identifier_name
+  # Existing backlog. Remove an entry once the code is cleaned up.
+  - cyclomatic_complexity
+  - for_where
+  - function_parameter_count
+  - large_tuple
+  - non_optional_string_data_conversion
+  - optional_data_string_conversion
+  - orphaned_doc_comment
+  - redundant_nil_coalescing
+  - type_name
+
+switch_case_alignment:
+  # Matches indentSwitchCaseLabels=false in .swift-format.
+  indented_cases: false
+
+opt_in_rules:
+  - empty_count
+  - empty_string
+  - first_where
+
+line_length:
+  # Ratchet: current maximum is 175.
+  warning: 175
+  error: 175
+  ignores_urls: true
+  ignores_comments: true
+
+# Ratchet: current maximum is 682 (SyncPlayWireTests); Sources stay near 310.
+type_body_length:
+  warning: 690
+  error: 690
+
+file_length:
+  warning: 400
+  error: 400
+  ignore_comment_only_lines: false
+
+function_body_length:
+  warning: 120
+  error: 180
+
+# SwiftUI performance guardrails (Metis).
+custom_rules:
+  no_view_that_fits_lazy_grid:
+    name: "No ViewThatFits with LazyVGrid/LazyHGrid"
+    included: ".*\\.swift"
+    regex: "ViewThatFits[\\s\\S]{0,600}Lazy[VH]Grid"
+    message: "Do not place LazyVGrid/LazyHGrid inside ViewThatFits — it causes exponential layout measurement. Use HStack or a width threshold instead."
+    severity: error
+
+  no_process_in_views:
+    name: "No Process() in Views"
+    included: ".*(?:(?:Views?|Features|DesignSystem)/.*|/[^/]*View[^/]*)\\.swift"
+    regex: "\\bProcess\\s*\\("
+    message: "Do not spawn Process() directly in SwiftUI Views. Move subprocess execution to a Service off the main thread."
+    severity: error
+
+  no_mirror_in_views:
+    name: "No Mirror Reflection in Views"
+    included: ".*(?:(?:Views?|Features|DesignSystem)/.*|/[^/]*View[^/]*)\\.swift"
+    regex: "\\bMirror\\s*\\(\\s*reflecting:"
+    message: "Avoid Mirror(reflecting:) in SwiftUI Views (especially during layout). Defer to explicit interaction or move out of layout passes."
+    severity: warning
+
+  no_inline_regex_in_views:
+    name: "No Inline NSRegularExpression in Views"
+    included: ".*(?:(?:Views?|Features|DesignSystem)/.*|/[^/]*View[^/]*)\\.swift"
+    regex: "(?<!static\\s)(?<!private\\s)let\\s+\\w+\\s*=\\s*try[?!]?\\s+NSRegularExpression\\("
+    message: "Do not compile NSRegularExpression inside View methods/body. Hoist to a file-level or static constant, or move to a Service."
+    severity: warning
