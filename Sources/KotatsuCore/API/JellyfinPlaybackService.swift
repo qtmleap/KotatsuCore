@@ -1,5 +1,5 @@
-import Foundation
 import Alamofire
+import Foundation
 import os
 
 /// Real `PlaybackService`. Wraps the two-phase Jellyfin playback flow:
@@ -26,7 +26,10 @@ public struct JellyfinPlaybackService: PlaybackService {
     private let deviceProfileBuilder: DeviceProfileBuilder
     private let logger = Logger(subsystem: "app.jellyfin.tvos", category: "playback")
 
-    public init(http: JellyfinHTTPClient, deviceProfileBuilder: DeviceProfileBuilder = DeviceProfileBuilder()) {
+    public init(
+        http: JellyfinHTTPClient,
+        deviceProfileBuilder: DeviceProfileBuilder = DeviceProfileBuilder()
+    ) {
         self.http = http
         self.deviceProfileBuilder = deviceProfileBuilder
     }
@@ -44,43 +47,64 @@ public struct JellyfinPlaybackService: PlaybackService {
         subtitleTrackId: Int?,
         startPositionSeconds: TimeInterval
     ) async throws -> PlaybackSession {
-        let uid = try userId
-        let profile = deviceProfileBuilder.build()
+        try await resolvePlayback(
+            PlaybackRequest(
+                itemId: itemId,
+                audioTrackId: audioTrackId,
+                subtitleTrackId: subtitleTrackId,
+                startPositionSeconds: startPositionSeconds,
+                engine: .avPlayer
+            ))
+    }
 
-        let response = try await http.send(PlaybackInfoRequest(
-            itemId: itemId,
-            userId: uid,
-            maxStreamingBitrate: deviceProfileBuilder.maxStreamingBitrate,
-            deviceProfile: profile,
-            audioStreamIndex: audioTrackId,
-            subtitleStreamIndex: subtitleTrackId,
-            startPositionTicks: Int64(startPositionSeconds * 10_000_000)
-        ))
+    public func resolvePlayback(_ request: PlaybackRequest) async throws -> PlaybackSession {
+        let uid = try userId
+        let itemId = request.itemId
+        // The same builder must describe the client and judge the answer, or a
+        // source the profile invited would be rejected here.
+        let builder = deviceProfileBuilder.forEngine(request.engine)
+
+        let response = try await http.send(
+            PlaybackInfoRequest(
+                itemId: itemId,
+                userId: uid,
+                maxStreamingBitrate: builder.maxStreamingBitrate,
+                deviceProfile: builder.build(),
+                audioStreamIndex: request.audioTrackId,
+                subtitleStreamIndex: request.subtitleTrackId,
+                startPositionTicks: PlaybackTicks.ticks(fromSeconds: request.startPositionSeconds)
+            ))
 
         guard let sources = response.mediaSources else {
             throw JellyfinAPIError.missingField("MediaSources")
         }
-        let selection = try selectPlayback(from: sources)
+        let selection = try selectPlayback(from: sources, using: builder)
         let source = selection.source
         let playSessionId = response.playSessionId ?? UUID().uuidString
 
         let streamURL: URL
-        let isTranscoded: Bool
+        let playMethod: PlaybackPlayMethod
+        let isSubtitleBurnedIn: Bool
         switch selection.route {
         case .directPlay:
-            streamURL = try directPlayURL(itemId: itemId, sourceId: source.id, playSessionId: playSessionId)
-            isTranscoded = false
+            streamURL = try directPlayURL(
+                itemId: itemId, sourceId: source.id, playSessionId: playSessionId)
+            playMethod = .directPlay
+            isSubtitleBurnedIn = false
         case .transcode(let transcodingURL):
             streamURL = try composeTranscodeURL(transcodingURL)
-            isTranscoded = true
+            playMethod = .transcode
+            isSubtitleBurnedIn = Self.burnsInSubtitle(streamURL)
         case .directStream:
             streamURL = try directPlayURL(
                 itemId: itemId,
                 sourceId: source.id,
                 playSessionId: playSessionId,
-                staticStream: false
+                staticStream: false,
+                trackQuery: directStreamTrackQuery(for: request, source: source)
             )
-            isTranscoded = false
+            playMethod = .directStream
+            isSubtitleBurnedIn = Self.burnsInSubtitle(streamURL)
         }
 
         return PlaybackSession(
@@ -88,18 +112,29 @@ public struct JellyfinPlaybackService: PlaybackService {
             itemId: itemId,
             mediaSourceId: source.id,
             streamURL: streamURL,
-            isTranscoded: isTranscoded,
+            isTranscoded: playMethod == .transcode,
             audioTracks: source.audioStreams.map { $0.toAudio() },
-            subtitleTracks: source.subtitleStreams.map { $0.toSubtitle() },
+            subtitleTracks: source.subtitleStreams.map { $0.toSubtitle(server: http.server) },
             playSessionId: playSessionId,
-            startPositionSeconds: startPositionSeconds
+            startPositionSeconds: request.startPositionSeconds,
+            playMethod: playMethod,
+            selectedAudioTrackId: request.audioTrackId,
+            selectedSubtitleTrackId: request.subtitleTrackId,
+            engine: request.engine,
+            isSubtitleBurnedIn: isSubtitleBurnedIn
         )
     }
 
     func selectPlayback(from sources: [MediaSourceDTO]) throws -> Selection {
+        try selectPlayback(from: sources, using: deviceProfileBuilder)
+    }
+
+    func selectPlayback(
+        from sources: [MediaSourceDTO], using builder: DeviceProfileBuilder
+    ) throws -> Selection {
         guard !sources.isEmpty else { throw JellyfinAPIError.missingField("MediaSources") }
         func isCompatible(_ source: MediaSourceDTO) -> Bool {
-            source.container.map(deviceProfileBuilder.supportsDirectPlay(container:)) == true
+            source.container.map(builder.supportsDirectPlay(container:)) == true
         }
         if let source = sources.first(where: {
             $0.supportsDirectPlay == true && isCompatible($0)
@@ -122,9 +157,61 @@ public struct JellyfinPlaybackService: PlaybackService {
             status: 415, body: "No playable stream in PlaybackInfo response")
     }
 
-    private func directPlayURL(itemId: String, sourceId: String, playSessionId: String, staticStream: Bool = true) throws -> URL {
+    /// The explicit track choices of a remuxed stream, which carries only the
+    /// tracks the server picks. Nothing is sent for a server default.
+    ///
+    /// `SubtitleMethod` is left out for a chosen subtitle: the server then burns
+    /// it in, the one delivery every progressive container and engine supports.
+    /// libVLC loads a subtitle with a delivery URL itself, so asking for it here
+    /// as well would show it twice. AVPlayer cannot, so it needs the burn-in.
+    private func directStreamTrackQuery(
+        for request: PlaybackRequest, source: MediaSourceDTO
+    ) -> [URLQueryItem] {
+        var items: [URLQueryItem] = []
+        if let audio = request.audioTrackId {
+            items.append(URLQueryItem(name: "AudioStreamIndex", value: String(audio)))
+        }
+        guard let subtitle = request.subtitleTrackId else { return items }
+        let isLoadedByPlayer =
+            request.engine == .vlcKit
+            && source.subtitleStreams.contains {
+                $0.index == subtitle && $0.deliveryUrl?.isEmpty == false
+            }
+        if !isLoadedByPlayer {
+            items.append(URLQueryItem(name: "SubtitleStreamIndex", value: String(subtitle)))
+        }
+        if subtitle < 0 {
+            items.append(URLQueryItem(name: "SubtitleMethod", value: "Drop"))
+        }
+        return items
+    }
+
+    /// Whether the server renders a subtitle into the video of this non-static
+    /// stream. The URL is what it acts on: it names the subtitle and its
+    /// delivery, also for one the server chose by default. Without a method,
+    /// progressive streams are burned in and HLS ones are not.
+    static func burnsInSubtitle(_ url: URL) -> Bool {
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        func value(_ name: String) -> String? {
+            items.last { $0.name.caseInsensitiveCompare(name) == .orderedSame }?.value
+        }
+        guard let index = value("SubtitleStreamIndex").flatMap({ Int($0) }), index >= 0 else {
+            return false
+        }
+        guard let method = value("SubtitleMethod"), !method.isEmpty else {
+            return url.pathExtension.lowercased() != "m3u8"
+        }
+        return method.caseInsensitiveCompare("Encode") == .orderedSame
+    }
+
+    private func directPlayURL(
+        itemId: String, sourceId: String, playSessionId: String, staticStream: Bool = true,
+        trackQuery: [URLQueryItem] = []
+    ) throws -> URL {
         guard let token = http.accessToken else { throw JellyfinAPIError.unauthorized }
-        var comps = URLComponents(url: http.server.url, resolvingAgainstBaseURL: false)!
+        guard var comps = URLComponents(url: http.server.url, resolvingAgainstBaseURL: false) else {
+            throw JellyfinAPIError.invalidURL
+        }
         var basePath = http.server.url.path
         if basePath.hasSuffix("/") { basePath.removeLast() }
         comps.path = basePath + "/Videos/\(itemId)/stream"
@@ -137,34 +224,13 @@ public struct JellyfinPlaybackService: PlaybackService {
         if staticStream {
             items.append(URLQueryItem(name: "Static", value: "true"))
         }
-        comps.queryItems = items
+        comps.queryItems = items + trackQuery
         guard let url = comps.url else { throw JellyfinAPIError.invalidURL }
         return url
     }
 
-    private func composeTranscodeURL(_ transcodingUrl: String) throws -> URL {
-        // TranscodingUrl is server-relative (starts with "/videos/...").
-        // Absolute URLs are rare but supported.
-        if transcodingUrl.lowercased().hasPrefix("http") {
-            guard let url = URL(string: transcodingUrl) else { throw JellyfinAPIError.invalidURL }
-            return url
-        }
-        var basePath = http.server.url.path
-        if basePath.hasSuffix("/") { basePath.removeLast() }
-        var url = http.server.url
-        // Preserve query string from transcodingUrl.
-        let combined = basePath + (transcodingUrl.hasPrefix("/") ? transcodingUrl : "/" + transcodingUrl)
-        var comps = URLComponents(url: url, resolvingAgainstBaseURL: false)!
-        // Split path and query.
-        if let qIndex = combined.firstIndex(of: "?") {
-            comps.path = String(combined[..<qIndex])
-            comps.percentEncodedQuery = String(combined[combined.index(after: qIndex)...])
-        } else {
-            comps.path = combined
-        }
-        guard let composed = comps.url else { throw JellyfinAPIError.invalidURL }
-        url = composed
-        return url
+    func composeTranscodeURL(_ transcodingUrl: String) throws -> URL {
+        try ServerRelativeURL.resolve(transcodingUrl, against: http.server.url)
     }
 
     // MARK: - Reporting
@@ -174,11 +240,11 @@ public struct JellyfinPlaybackService: PlaybackService {
             itemId: session.itemId,
             mediaSourceId: session.mediaSourceId,
             playSessionId: session.playSessionId,
-            audioStreamIndex: nil,
-            subtitleStreamIndex: nil,
-            playMethod: session.isTranscoded ? "Transcode" : "DirectPlay",
+            audioStreamIndex: session.selectedAudioTrackId,
+            subtitleStreamIndex: session.selectedSubtitleTrackId,
+            playMethod: session.playMethod.rawValue,
             canSeek: true,
-            positionTicks: Int64(session.startPositionSeconds * 10_000_000)
+            positionTicks: PlaybackTicks.ticks(fromSeconds: session.startPositionSeconds)
         )
         do {
             _ = try await http.send(ReportPlaybackStartRequest(payload: body))
@@ -187,15 +253,17 @@ public struct JellyfinPlaybackService: PlaybackService {
         }
     }
 
-    public func reportProgress(session: PlaybackSession, positionSeconds: TimeInterval, isPaused: Bool) async {
+    public func reportProgress(
+        session: PlaybackSession, positionSeconds: TimeInterval, isPaused: Bool
+    ) async {
         let body = PlaybackProgressInfoDTO(
             itemId: session.itemId,
             mediaSourceId: session.mediaSourceId,
             playSessionId: session.playSessionId,
-            positionTicks: Int64(positionSeconds * 10_000_000),
+            positionTicks: PlaybackTicks.ticks(fromSeconds: positionSeconds),
             isPaused: isPaused,
             isMuted: false,
-            playMethod: session.isTranscoded ? "Transcode" : "DirectPlay",
+            playMethod: session.playMethod.rawValue,
             canSeek: true,
             eventName: "TimeUpdate"
         )
@@ -206,18 +274,27 @@ public struct JellyfinPlaybackService: PlaybackService {
         }
     }
 
-    public func reportStopped(session: PlaybackSession, positionSeconds: TimeInterval) async {
+    public func reportStopped(
+        session: PlaybackSession, positionSeconds: TimeInterval, failed: Bool
+    ) async {
+        do {
+            try await reportStoppedThrowing(
+                session: session, positionSeconds: positionSeconds, failed: failed)
+        } catch {
+            logger.warning("reportStopped failed: \(String(describing: error), privacy: .public)")
+        }
+    }
+
+    public func reportStoppedThrowing(
+        session: PlaybackSession, positionSeconds: TimeInterval, failed: Bool
+    ) async throws {
         let body = PlaybackStopInfoDTO(
             itemId: session.itemId,
             mediaSourceId: session.mediaSourceId,
             playSessionId: session.playSessionId,
-            positionTicks: Int64(positionSeconds * 10_000_000),
-            failed: false
+            positionTicks: PlaybackTicks.ticks(fromSeconds: positionSeconds),
+            failed: failed
         )
-        do {
-            _ = try await http.send(ReportPlaybackStopRequest(payload: body))
-        } catch {
-            logger.warning("reportStopped failed: \(String(describing: error), privacy: .public)")
-        }
+        _ = try await http.send(ReportPlaybackStopRequest(payload: body))
     }
 }

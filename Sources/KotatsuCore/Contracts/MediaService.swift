@@ -19,6 +19,9 @@ public protocol MediaService: Sendable {
     /// populate one shelf row, not a full library grid.
     func fetchItems(inGenre genre: String, kind: MediaKind) async throws -> [MediaItem]
 
+    /// One page of the whole library, sorted and filtered by the server.
+    func fetchLibraryPage(_ query: LibraryQuery) async throws -> LibraryPage
+
     func fetchDetail(id: String) async throws -> MediaDetail
     func fetchSeasons(seriesId: String) async throws -> [Season]
     func fetchEpisodes(seasonId: String) async throws -> [Episode]
@@ -28,4 +31,25 @@ public protocol MediaService: Sendable {
 
     func setFavorite(id: String, isFavorite: Bool) async throws
     func setWatched(id: String, isWatched: Bool) async throws
+}
+
+extension MediaService {
+    /// Compatibility default for conformers without real paging: pages over
+    /// the bounded shelf they do offer, so `totalCount` covers only that shelf.
+    public func fetchLibraryPage(_ query: LibraryQuery) async throws -> LibraryPage {
+        let pool: [MediaItem]
+        if let genre = query.genre {
+            pool = try await fetchItems(inGenre: genre, kind: query.kind)
+        } else {
+            switch query.kind {
+            case .movie: pool = try await fetchLatestMovies()
+            case .series: pool = try await fetchLatestSeries()
+            case .episode: pool = []
+            }
+        }
+        // The conformer already filtered by genre; its items need not repeat it.
+        var local = query
+        local.genre = nil
+        return LibraryPage(pool: pool, query: local)
+    }
 }

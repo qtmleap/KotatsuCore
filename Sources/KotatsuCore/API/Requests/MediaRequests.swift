@@ -1,5 +1,5 @@
-import Foundation
 import Alamofire
+import Foundation
 
 /// Common `Fields` parameter used across list-style (shelf) endpoints.
 /// Deliberately narrower than what a Detail view needs. The removed fields
@@ -15,7 +15,7 @@ import Alamofire
 /// stream trickplay frames as the focus preview animation. Detail views
 /// pull the full field set individually via `fetchDetail`, so nothing on
 /// the detail screen regresses.
-private let baseListFields = "PrimaryImageAspectRatio,BasicSyncInfo,Overview,Genres,Taglines,Path,Trickplay"
+let baseListFields = "PrimaryImageAspectRatio,BasicSyncInfo,Overview,Genres,Taglines,Path,Trickplay"
 
 // MARK: - Hero / shelves (BaseItemQueryResult)
 
@@ -32,7 +32,7 @@ struct HeroFeaturedRequest: JFRequest {
             "Recursive": "true",
             "Fields": baseListFields,
             "ImageTypeLimit": "1",
-            "EnableImageTypes": "Primary,Backdrop,Logo"
+            "EnableImageTypes": "Primary,Backdrop,Logo",
         ]
     }
 }
@@ -47,7 +47,7 @@ struct ContinueWatchingRequest: JFRequest {
             "Limit": "12",
             "MediaTypes": "Video",
             "Fields": baseListFields,
-            "EnableImageTypes": "Primary,Backdrop,Thumb,Logo"
+            "EnableImageTypes": "Primary,Backdrop,Thumb,Logo",
         ]
     }
 }
@@ -61,7 +61,8 @@ struct NextUpRequest: JFRequest {
     let limit: Int
     let fields: String
 
-    init(userId: String, seriesId: String? = nil, limit: Int = 12, fields: String = baseListFields) {
+    init(userId: String, seriesId: String? = nil, limit: Int = 12, fields: String = baseListFields)
+    {
         self.userId = userId
         self.seriesId = seriesId
         self.limit = limit
@@ -73,7 +74,7 @@ struct NextUpRequest: JFRequest {
             "UserId": userId,
             "Limit": "\(limit)",
             "Fields": fields,
-            "EnableImageTypes": "Primary,Backdrop,Thumb,Logo"
+            "EnableImageTypes": "Primary,Backdrop,Thumb,Logo",
         ]
         if let seriesId {
             q["SeriesId"] = seriesId
@@ -95,7 +96,7 @@ struct FavoritesRequest: JFRequest {
             "Limit": "40",
             "SortBy": "SortName",
             "SortOrder": "Ascending",
-            "Fields": baseListFields
+            "Fields": baseListFields,
         ]
     }
 }
@@ -112,7 +113,7 @@ struct RandomForRewatchRequest: JFRequest {
             "Limit": "16",
             "Recursive": "true",
             "IncludeItemTypes": "Movie,Series",
-            "Fields": baseListFields
+            "Fields": baseListFields,
         ]
     }
 }
@@ -138,14 +139,12 @@ struct LatestItemsRequest: JFRequest {
             "IncludeItemTypes": includeItemTypes,
             "Limit": "\(limit)",
             "Fields": baseListFields,
-            "EnableImageTypes": "Primary,Backdrop,Logo"
+            "EnableImageTypes": "Primary,Backdrop,Logo",
         ]
     }
 }
 
-/// Series shelf via the plain Items endpoint, in whatever order Jellyfin
-/// serves the underlying index (SortName by default — the one column that
-/// actually has a sqlite index on it).
+/// Newest series via the plain Items endpoint, sorted by `DateCreated`.
 ///
 /// This replaces `/Users/{id}/Items/Latest?IncludeItemTypes=Series`, which
 /// applied `GroupItems=true` semantics — walking every newly-added episode
@@ -153,11 +152,10 @@ struct LatestItemsRequest: JFRequest {
 /// response time to 35–43 seconds on a modest library while Movies stayed
 /// at ~400ms (grouping is a no-op for movies).
 ///
-/// We also skip `SortBy=DateCreated` here. Series.DateCreated isn't
-/// indexed in Jellyfin's stock sqlite, so a Recursive scan + sort still
-/// took ~14s. Defaulting to SortName drops response into the sub-second
-/// range at the cost of the "latest" ordering — shelves become a stable
-/// SortName-ordered slice of the library.
+/// The explicit sort is what makes the "latest" shelf honest: without it
+/// Jellyfin answers in SortName order. `DateCreated` was not indexed in the
+/// stock sqlite of older servers (~14s was measured once), so the total count,
+/// which the shelf never shows, is skipped to save the extra COUNT query.
 struct LatestSeriesQueryRequest: JFRequest {
     typealias Response = BaseItemQueryResultDTO
     let method: HTTPMethod = .get
@@ -174,9 +172,12 @@ struct LatestSeriesQueryRequest: JFRequest {
         [
             "IncludeItemTypes": "Series",
             "Recursive": "true",
+            "SortBy": "DateCreated",
+            "SortOrder": "Descending",
+            "EnableTotalRecordCount": "false",
             "Limit": "\(limit)",
             "Fields": baseListFields,
-            "EnableImageTypes": "Primary,Backdrop,Logo"
+            "EnableImageTypes": "Primary,Backdrop,Logo",
         ]
     }
 }
@@ -195,7 +196,7 @@ struct RandomSuggestionsRequest: JFRequest {
             "Limit": "30",
             "Recursive": "true",
             "IncludeItemTypes": "Movie,Series",
-            "Fields": baseListFields
+            "Fields": baseListFields,
         ]
     }
 }
@@ -219,7 +220,7 @@ struct GenresRequest: JFRequest {
             "Recursive": "true",
             "SortBy": "SortName",
             "SortOrder": "Ascending",
-            "EnableTotalRecordCount": "false"
+            "EnableTotalRecordCount": "false",
         ]
     }
 }
@@ -253,7 +254,7 @@ struct ItemsByGenreRequest: JFRequest {
             "Limit": "\(limit)",
             "Fields": baseListFields,
             "ImageTypeLimit": "1",
-            "EnableImageTypes": "Primary,Backdrop,Logo"
+            "EnableImageTypes": "Primary,Backdrop,Logo",
         ]
     }
 }
@@ -268,7 +269,8 @@ struct ItemDetailRequest: JFRequest {
     var path: String { "/Users/\(userId)/Items/\(itemId)" }
     var query: [String: String?] {
         [
-            "Fields": "Overview,Genres,Taglines,MediaSources,MediaStreams,People,Studios,ProductionYear,CommunityRating,OfficialRating,Trickplay,ChildCount,RecursiveItemCount"
+            "Fields":
+                "Overview,Genres,Taglines,MediaSources,MediaStreams,People,Studios,ProductionYear,CommunityRating,OfficialRating,Trickplay,ChildCount,RecursiveItemCount"
         ]
     }
 }
@@ -295,7 +297,7 @@ struct SeasonsRequest: JFRequest {
     var query: [String: String?] {
         [
             "UserId": userId,
-            "Fields": "ChildCount,PrimaryImageAspectRatio"
+            "Fields": "ChildCount,PrimaryImageAspectRatio",
         ]
     }
 }
@@ -311,7 +313,7 @@ struct EpisodesRequest: JFRequest {
         [
             "UserId": userId,
             "SeasonId": seasonId,
-            "Fields": "Overview,PrimaryImageAspectRatio,Path,MediaSources,MediaStreams,Trickplay"
+            "Fields": "Overview,PrimaryImageAspectRatio,Path,MediaSources,MediaStreams,Trickplay",
         ]
     }
 }
@@ -327,7 +329,10 @@ struct SearchHintsRequest: JFRequest {
     let includeItemTypes: String
     let limit: Int
 
-    init(userId: String, searchTerm: String, includeItemTypes: String = "Movie,Series,Episode", limit: Int = 50) {
+    init(
+        userId: String, searchTerm: String, includeItemTypes: String = "Movie,Series,Episode",
+        limit: Int = 50
+    ) {
         self.userId = userId
         self.searchTerm = searchTerm
         self.includeItemTypes = includeItemTypes
@@ -339,7 +344,7 @@ struct SearchHintsRequest: JFRequest {
             "SearchTerm": searchTerm,
             "Limit": "\(limit)",
             "UserId": userId,
-            "IncludeItemTypes": includeItemTypes
+            "IncludeItemTypes": includeItemTypes,
         ]
     }
 }

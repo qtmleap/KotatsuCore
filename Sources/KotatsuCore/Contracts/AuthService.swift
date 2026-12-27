@@ -2,6 +2,10 @@ import Foundation
 
 public protocol AuthService: Sendable {
     func discoverServer(url: URL) async throws -> Server
+    /// Discovers a server from an address as typed, trying each candidate of
+    /// `ServerURLNormalizer`. The returned server uses the URL that answered,
+    /// which is plain `http` only for a local or private host whose `https` failed.
+    func discoverServer(input: String) async throws -> Server
     func authenticate(
         server: Server, username: String, password: String
     ) async throws -> (user: UserProfile, accessToken: String)
@@ -30,7 +34,9 @@ public protocol AuthService: Sendable {
 
     /// Select exactly this account (by `accountKey`).
     func switchUser(_ account: StoredUser) async throws
-    /// Remove exactly this account and its token.
+    /// Remove exactly this account and its token. Throws, leaving the account
+    /// stored and selected, when its token cannot be deleted from this device.
+    /// An unreachable server is not a failure.
     func signOut(_ account: StoredUser) async throws
     func accessToken(for account: StoredUser) async -> String?
     /// Anonymous `GET /Users/Public`; carries no credentials and never
@@ -43,6 +49,25 @@ public protocol AuthService: Sendable {
 }
 
 extension AuthService {
+    /// Throws `.invalidURL` when there is nothing to probe, otherwise the last
+    /// candidate's error. Cancellation never falls back to the next candidate.
+    public func discoverServer(input: String) async throws -> Server {
+        var lastError: any Error = JellyfinAPIError.invalidURL
+        for url in ServerURLNormalizer.candidateURLs(for: input) {
+            try Task.checkCancellation()
+            do {
+                return try await discoverServer(url: url)
+            } catch let error as CancellationError {
+                throw error
+            } catch {
+                lastError = error
+            }
+        }
+        // Covers conformers that report cancellation as another error.
+        try Task.checkCancellation()
+        throw lastError
+    }
+
     /// Compatibility defaults for conformers that only implement the raw-id
     /// API. They fail closed: the supplied account is forwarded as a raw id
     /// only when it is the unique stored account with that `accountKey` and

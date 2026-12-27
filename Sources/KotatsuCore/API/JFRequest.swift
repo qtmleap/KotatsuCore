@@ -1,5 +1,5 @@
-import Foundation
 import Alamofire
+import Foundation
 
 /// Empty response marker for void endpoints (POST /Sessions/Playing etc.).
 public struct JFEmptyResponse: Decodable, Sendable {
@@ -19,11 +19,15 @@ public protocol JFRequest: Sendable {
     var path: String { get }
     var query: [String: String?] { get }
     var body: JFBody { get }
+    /// By default a response never comes from a cache, as nearly every endpoint
+    /// returns live state. One whose response cannot go stale may opt back in.
+    var cachePolicy: URLRequest.CachePolicy { get }
 }
 
-public extension JFRequest {
-    var query: [String: String?] { [:] }
-    var body: JFBody { .none }
+extension JFRequest {
+    public var query: [String: String?] { [:] }
+    public var body: JFBody { .none }
+    public var cachePolicy: URLRequest.CachePolicy { .reloadIgnoringLocalCacheData }
 }
 
 /// Body payload for a `JFRequest`. Encodable covers the common Codable-DTO
@@ -35,16 +39,17 @@ public enum JFBody: Sendable {
     case rawJSON(Data)
 
     public static func json(_ dict: [String: Any]) -> JFBody {
-        let data = (try? JSONSerialization.data(withJSONObject: dict, options: [])) ?? Data("{}".utf8)
+        let data =
+            (try? JSONSerialization.data(withJSONObject: dict, options: [])) ?? Data("{}".utf8)
         return .rawJSON(data)
     }
 }
 
-public extension JFRequest {
+extension JFRequest {
     /// Compose the fully-qualified request URL against a server's base URL.
     /// Exposed so tests can verify path/query construction without hitting
     /// the network.
-    func buildURL(baseURL: URL) throws -> URL {
+    public func buildURL(baseURL: URL) throws -> URL {
         guard var comps = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
             throw JellyfinAPIError.invalidURL
         }
@@ -65,7 +70,7 @@ public extension JFRequest {
     }
 
     /// Encode the body into `Data`, returning nil when the request has no body.
-    func bodyData(encoder: JSONEncoder = JellyfinJSON.encoder) throws -> Data? {
+    public func bodyData(encoder: JSONEncoder = JellyfinJSON.encoder) throws -> Data? {
         switch body {
         case .none:
             return nil

@@ -15,13 +15,13 @@ public enum AppLogger {
 
         fileprivate var sbLevel: SwiftyBeaver.Level {
             switch self {
-            case .verbose:  return .verbose
-            case .debug:    return .debug
-            case .info:     return .info
-            case .warning:  return .warning
-            case .error:    return .error
+            case .verbose: return .verbose
+            case .debug: return .debug
+            case .info: return .info
+            case .warning: return .warning
+            case .error: return .error
             case .critical: return .critical
-            case .fault:    return .fault
+            case .fault: return .fault
             }
         }
     }

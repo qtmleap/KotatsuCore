@@ -26,6 +26,9 @@ public struct MediaItem: Sendable, Codable, Identifiable, Hashable {
     /// from an episode tile to its owning show's Detail page. Nil for movies
     /// and standalone series items.
     public let seriesId: String?
+    /// Parent series title, shown above the episode's own title on shelves.
+    /// Nil for movies, standalone series items and search hints.
+    public let seriesName: String?
     /// Episode number within the season. Populated only for episode items.
     public let episodeNumber: Int?
     /// Season number within the series. Populated only for episode items.
@@ -74,7 +77,8 @@ public struct MediaItem: Sendable, Codable, Identifiable, Hashable {
         isFavorite: Bool = false,
         isWatched: Bool = false,
         trickplay: MediaTrickplayInfo? = nil,
-        trickplayTileBaseURL: URL? = nil
+        trickplayTileBaseURL: URL? = nil,
+        seriesName: String? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -88,6 +92,7 @@ public struct MediaItem: Sendable, Codable, Identifiable, Hashable {
         self.logoURL = logoURL
         self.thumbURL = thumbURL
         self.seriesId = seriesId
+        self.seriesName = seriesName
         self.episodeNumber = episodeNumber
         self.seasonNumber = seasonNumber
         self.overview = overview

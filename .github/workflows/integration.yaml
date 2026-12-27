@@ -1,0 +1,218 @@
+# Swift Package CI. Based on qtmleap's integration.swift-package template.
+# CI gates: 1) commitlint  2) formatter check  3) max file length (400 lines)  4) build (compiler lint)
+# 5) tests.
+# JellyfinSDK is public but depends on private qtmleap/QuantumLeap: set QTMLEAP_APP_CLIENT_ID /
+# QTMLEAP_APP_PRIVATE_KEY, or QUANTUMLEAP_READ_TOKEN.
+#
+# This repository is public and the jobs run on self-hosted runners, so every job skips pull requests
+# from forks. Fork code must never run on an org runner.
+name: Integration
+
+on:
+  pull_request:
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  commitlint:
+    name: Commit Lint
+    runs-on: [self-hosted, ubuntu-latest, docker]
+    timeout-minutes: 10
+    if: >-
+      github.event_name != 'workflow_dispatch' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      # Installed outside the repository so the checkout gets no package.json or lockfile.
+      # The repository's own commitlint config wins; otherwise the canonical qtmleap rules apply.
+      - name: Install commitlint (isolated)
+        run: |
+          CL_DIR="$RUNNER_TEMP/commitlint"
+          mkdir -p "$CL_DIR"
+          bun add --cwd "$CL_DIR" @commitlint/cli @commitlint/config-conventional conventional-changelog-conventionalcommits
+          echo "NODE_PATH=$CL_DIR/node_modules" >> "$GITHUB_ENV"
+          CONFIG=""
+          for f in .commitlintrc.yaml .commitlintrc.yml .commitlintrc.json .commitlintrc commitlint.config.mjs commitlint.config.cjs commitlint.config.js commitlint.config.mts commitlint.config.ts; do
+            if [ -f "$f" ]; then CONFIG="$f"; break; fi
+          done
+          if [ -n "$CONFIG" ]; then
+            echo "Using repository commitlint config: $CONFIG"
+            cp "$CONFIG" "$CL_DIR/$CONFIG"
+            echo "COMMITLINT_CONFIG=$CL_DIR/$CONFIG" >> "$GITHUB_ENV"
+          else
+            echo "No repository commitlint config; using qtmleap canonical rules."
+            cat > "$CL_DIR/commitlint.config.mjs" <<'EOF'
+          export default {
+            extends: ['@commitlint/config-conventional'],
+            rules: {
+              'header-max-length': [2, 'always', 128],
+              'type-enum': [
+                2,
+                'always',
+                ['build', 'ui', 'ci', 'docs', 'feat', 'fix', 'perf', 'refactor', 'revert', 'format', 'test', 'chore'],
+              ],
+            },
+          };
+          EOF
+            echo "COMMITLINT_CONFIG=$CL_DIR/commitlint.config.mjs" >> "$GITHUB_ENV"
+          fi
+
+      - name: Validate PR commits
+        if: github.event_name == 'pull_request'
+        run: |
+          bun "$RUNNER_TEMP/commitlint/node_modules/.bin/commitlint" \
+            --config "$COMMITLINT_CONFIG" \
+            --cwd "$GITHUB_WORKSPACE" \
+            --from "${{ github.event.pull_request.base.sha }}" \
+            --to "${{ github.event.pull_request.head.sha }}" \
+            --verbose
+
+      - name: Validate last commit
+        if: github.event_name == 'push'
+        run: |
+          bun "$RUNNER_TEMP/commitlint/node_modules/.bin/commitlint" \
+            --config "$COMMITLINT_CONFIG" \
+            --cwd "$GITHUB_WORKSPACE" \
+            --last \
+            --verbose
+
+  lint:
+    name: Lint & Format
+    runs-on: xcode-27
+    timeout-minutes: 15
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # Rules come from .swift-format. Only Sources is format-checked; Tests is not yet formatted.
+      - name: swift-format lint (Sources)
+        run: xcrun swift-format lint --recursive --parallel --strict Sources
+
+      # Rules come from .swiftlint.yml. The release binary is pinned by version and checksum.
+      - name: SwiftLint
+        env:
+          SWIFTLINT_VERSION: 0.65.1
+          SWIFTLINT_SHA256: c1e429b0599cf1b516f369a2d9ec04eaf0e436f3c12b637df8851fa52ff694d0
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/swiftlint-$SWIFTLINT_VERSION"
+          mkdir -p "$dir"
+          curl -fsSL --retry 3 -o "$dir/swiftlint.zip" \
+            "https://github.com/realm/SwiftLint/releases/download/$SWIFTLINT_VERSION/portable_swiftlint.zip"
+          echo "$SWIFTLINT_SHA256  $dir/swiftlint.zip" | shasum -a 256 -c -
+          unzip -oq "$dir/swiftlint.zip" swiftlint -d "$dir"
+          "$dir/swiftlint" lint --strict --reporter github-actions-logging
+
+      # Test files that were already over the limit are capped at their current size: they may
+      # shrink but not grow. Delete an entry once its file is split below the limit.
+      - name: Check max file length (400 lines)
+        env:
+          MAX_LINES: "400"
+        run: |
+          set -euo pipefail
+          limit_for() {
+            case "$1" in
+              Tests/KotatsuCoreTests/DTODecodeTests.swift) echo 431 ;;
+              Tests/KotatsuCoreTests/DeviceProfileBuilderTests.swift) echo 430 ;;
+              Tests/KotatsuCoreTests/JFRequestTests.swift) echo 450 ;;
+              Tests/KotatsuCoreTests/LogRedactionTests.swift) echo 441 ;;
+              Tests/KotatsuCoreTests/ScopedAccountTests.swift) echo 735 ;;
+              Tests/KotatsuCoreTests/SyncPlayWireServer.swift) echo 418 ;;
+              Tests/KotatsuCoreTests/SyncPlayWireTests.swift) echo 845 ;;
+              *) echo "$MAX_LINES" ;;
+            esac
+          }
+          FAILED=0
+          while IFS= read -r -d '' file; do
+            [ -f "$file" ] || continue
+            lines=$(wc -l < "$file" | tr -d '[:space:]')
+            limit=$(limit_for "$file")
+            if [ "$lines" -gt "$limit" ]; then
+              echo "::error file=${file}::File has ${lines} lines (limit: ${limit}); split into smaller modules."
+              FAILED=1
+            fi
+          done < <(git ls-files -z -- 'Sources/*.swift' 'Tests/*.swift')
+          exit "$FAILED"
+
+  test:
+    name: Build & Test
+    # JellyfinSDK has swift-tools-version 6.4, which needs Xcode 27.
+    runs-on: xcode-27
+    timeout-minutes: 30
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    env:
+      HAS_QL_APP: ${{ secrets.QTMLEAP_APP_CLIENT_ID != '' && secrets.QTMLEAP_APP_PRIVATE_KEY != '' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Show toolchain
+        run: swift --version
+
+      # QuantumLeap is private: mint a short-lived GitHub App token and inject it job-scoped.
+      # Never `git config --global`, which would persist on a self-hosted runner.
+      - name: Mint short-lived QuantumLeap token (GitHub App)
+        id: quantumleap-token
+        if: env.HAS_QL_APP == 'true'
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ secrets.QTMLEAP_APP_CLIENT_ID }}
+          private-key: ${{ secrets.QTMLEAP_APP_PRIVATE_KEY }}
+          owner: qtmleap
+          repositories: QuantumLeap
+          permission-contents: read
+
+      - name: Configure QuantumLeap SPM access (scoped)
+        env:
+          SPM_TOKEN: ${{ steps.quantumleap-token.outputs.token || secrets.QUANTUMLEAP_READ_TOKEN }}
+        run: |
+          if [ -z "$SPM_TOKEN" ]; then
+            echo "::error::No QuantumLeap credentials: set QTMLEAP_APP_CLIENT_ID and QTMLEAP_APP_PRIVATE_KEY, or QUANTUMLEAP_READ_TOKEN."
+            exit 1
+          fi
+          AUTH=$(printf 'x-access-token:%s' "$SPM_TOKEN" | base64 | tr -d '\n')
+          echo "::add-mask::$AUTH"
+          {
+            echo "GIT_CONFIG_COUNT=2"
+            echo "GIT_CONFIG_KEY_0=http.https://github.com/qtmleap/QuantumLeap.git.extraheader"
+            echo "GIT_CONFIG_VALUE_0=AUTHORIZATION: basic $AUTH"
+            echo "GIT_CONFIG_KEY_1=http.https://github.com/qtmleap/QuantumLeap.extraheader"
+            echo "GIT_CONFIG_VALUE_1=AUTHORIZATION: basic $AUTH"
+            echo "GIT_TERMINAL_PROMPT=0"
+          } >> "$GITHUB_ENV"
+
+      # No actions/cache for .build or SwiftPM's cache: both contain the private QuantumLeap
+      # checkout, and caches of a public repository can be read by pull requests from forks.
+      - name: Build (including tests)
+        env:
+          PLL_SOURCE_PACKAGES_PATH: ${{ github.workspace }}/.build
+        run: swift build --build-tests
+
+      - name: Test
+        env:
+          PLL_SOURCE_PACKAGES_PATH: ${{ github.workspace }}/.build
+        run: swift test --skip-build --parallel

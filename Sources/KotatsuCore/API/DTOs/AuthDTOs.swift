@@ -76,7 +76,9 @@ public struct UserDTO: Codable, Sendable {
                 .appendingPathComponent("Images")
                 .appendingPathComponent("Primary")
             var comps = URLComponents(url: imageURL!, resolvingAgainstBaseURL: false)!
-            comps.queryItems = [URLQueryItem(name: "tag", value: tag), URLQueryItem(name: "quality", value: "90")]
+            comps.queryItems = [
+                URLQueryItem(name: "tag", value: tag), URLQueryItem(name: "quality", value: "90"),
+            ]
             imageURL = comps.url
         }
         return UserProfile(

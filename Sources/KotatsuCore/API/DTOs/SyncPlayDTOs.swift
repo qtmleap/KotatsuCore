@@ -18,13 +18,12 @@ public struct SyncPlayGroupInfoDTO: Codable, Sendable {
 
     public func toDomain() -> SyncPlayGroup {
         // Jellyfin sometimes returns an empty string for `GroupName` (older
-        // servers, or when a group was created with `GroupName=""`). Treat
-        // that as "no name provided" so the row shows a readable fallback
-        // instead of a blank cell.
-        let trimmed = (groupName ?? "").trimmingCharacters(in: .whitespaces)
-        return SyncPlayGroup(
+        // servers, or when a group was created with `GroupName=""`). A missing
+        // or blank name maps to "", so that the UI can show its own localized
+        // fallback.
+        SyncPlayGroup(
             id: groupId,
-            name: trimmed.isEmpty ? "(名称未設定)" : trimmed,
+            name: groupName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
             currentItemId: nil,
             participants: (participants ?? []).map { name in
                 SyncPlayParticipant(id: name, userName: name, isOnline: true)
@@ -75,7 +74,7 @@ struct PlayRequestBody: Encodable, Sendable {
 /// issuing an Unpause command, which is how the "everyone starts at the
 /// same wall-clock time" invariant is maintained.
 struct ReadyRequestBody: Encodable, Sendable {
-    let when: Date
+    let when: SyncPlayTimestamp
     let positionTicks: Int64
     let isPlaying: Bool
     let playlistItemId: String?
@@ -91,7 +90,7 @@ struct ReadyRequestBody: Encodable, Sendable {
 /// stall / rebuffer. Server transitions the group to Waiting and pauses
 /// everyone else until we send Ready again.
 struct BufferingRequestBody: Encodable, Sendable {
-    let when: Date
+    let when: SyncPlayTimestamp
     let positionTicks: Int64
     let isPlaying: Bool
     let playlistItemId: String?
@@ -101,6 +100,38 @@ struct BufferingRequestBody: Encodable, Sendable {
         case isPlaying = "IsPlaying"
         case playlistItemId = "PlaylistItemId"
     }
+}
+
+/// ISO 8601 with milliseconds. `JellyfinJSON.encoder` writes whole seconds,
+/// an error larger than the clock offset that `When` has to carry.
+struct SyncPlayTimestamp: Encodable, Sendable {
+    let date: Date
+
+    func encode(to encoder: any Encoder) throws {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        var container = encoder.singleValueContainer()
+        try container.encode(formatter.string(from: date))
+    }
+}
+
+/// Response of `GET /GetUtcTime`: when the server received the request and
+/// when it sent the answer, both on its own clock.
+struct UtcTimeResponseDTO: Decodable, Sendable {
+    let requestReceptionTime: Date
+    let responseTransmissionTime: Date
+
+    private enum CodingKeys: String, CodingKey {
+        case requestReceptionTime = "RequestReceptionTime"
+        case responseTransmissionTime = "ResponseTransmissionTime"
+    }
+}
+
+/// Body for `POST /SyncPlay/Ping`. The server delays group commands by the
+/// highest ping of its members, in milliseconds.
+struct PingRequestBody: Encodable, Sendable {
+    let ping: Int64
+    enum CodingKeys: String, CodingKey { case ping = "Ping" }
 }
 
 // MARK: - WebSocket payloads
@@ -150,6 +181,7 @@ public struct PlayQueueUpdateDTO: Codable, Sendable {
     public let playingItemIndex: Int?
     public let startPositionTicks: Int64?
     public let isPlaying: Bool?
+    public let lastUpdate: Date?
 
     private enum CodingKeys: String, CodingKey {
         case reason = "Reason"
@@ -157,6 +189,18 @@ public struct PlayQueueUpdateDTO: Codable, Sendable {
         case playingItemIndex = "PlayingItemIndex"
         case startPositionTicks = "StartPositionTicks"
         case isPlaying = "IsPlaying"
+        case lastUpdate = "LastUpdate"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        reason = try c.decodeIfPresent(String.self, forKey: .reason)
+        playlist = try c.decodeIfPresent([SyncPlayQueueItemDTO].self, forKey: .playlist)
+        playingItemIndex = try c.decodeIfPresent(Int.self, forKey: .playingItemIndex)
+        startPositionTicks = try c.decodeIfPresent(Int64.self, forKey: .startPositionTicks)
+        isPlaying = try c.decodeIfPresent(Bool.self, forKey: .isPlaying)
+        // Metadata only: an unparseable timestamp must not drop the queue.
+        lastUpdate = (try? c.decodeIfPresent(Date.self, forKey: .lastUpdate)) ?? nil
     }
 }
 

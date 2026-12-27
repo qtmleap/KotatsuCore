@@ -33,13 +33,41 @@ final class DeviceProfileBuilderTests: XCTestCase {
     /// transcoded HEVC to H.264 for a device that decodes it in hardware, and
     /// capped the result at 1080p / 20 Mbps. Assert the shape of the bug, not
     /// only the fix, so a future `detect` rewrite cannot quietly restore it.
-    func testIOSIdentifiersDoNotFallThroughToUnknown() {
-        for identifier in ["iPad14,3", "iPhone17,1"] {
+    ///
+    /// The limits are literals on purpose: reading them back from the detected
+    /// generation would let an iPad misdetected as an iPhone (80 vs 20 Mbps)
+    /// agree with itself.
+    func testIOSIdentifiersMapToTheirExactGenerationAndLimits() throws {
+        let iPad = (generation: DeviceGeneration.iPad, name: "iPad", bitrate: 80_000_000, width: "3840")
+        let iPhone = (
+            generation: DeviceGeneration.iPhone, name: "iPhone", bitrate: 20_000_000, width: "1920"
+        )
+        // iPad7,x (A10) and iPhone11,x (A12) are the oldest hardware iOS 17 admits.
+        let expectations = [
+            ("iPad7,5", iPad), ("iPad7,6", iPad), ("iPad7,11", iPad), ("iPad7,12", iPad),
+            ("iPad14,3", iPad),
+            ("iPhone11,2", iPhone), ("iPhone11,4", iPhone), ("iPhone11,6", iPhone),
+            ("iPhone11,8", iPhone), ("iPhone17,1", iPhone),
+        ]
+        for (identifier, expected) in expectations {
             let generation = DeviceGenerationDetector.detect(identifier: identifier)
-            if case .unknown = generation {
-                XCTFail("\(identifier) fell through to .unknown — HEVC would be disabled")
-            }
+            XCTAssertEqual(generation, expected.generation, identifier)
             XCTAssertTrue(generation.supportsHEVC, "\(identifier) must advertise HEVC")
+
+            let builder = DeviceProfileBuilder(generation: generation, hardwareHEVC: true)
+            XCTAssertEqual(builder.deviceName, expected.name, identifier)
+
+            let profile = builder.build()
+            XCTAssertEqual(profile["MaxStreamingBitrate"] as? Int, expected.bitrate, identifier)
+            XCTAssertEqual(profile["MaxStaticBitrate"] as? Int, expected.bitrate, identifier)
+
+            let codecProfiles = try XCTUnwrap(profile["CodecProfiles"] as? [[String: Any]])
+            XCTAssertEqual(codecProfiles.map { $0["Codec"] as? String }, ["h264", "hevc"], identifier)
+            for codecProfile in codecProfiles {
+                let conditions = try XCTUnwrap(codecProfile["Conditions"] as? [[String: Any]])
+                let width = conditions.first { ($0["Property"] as? String) == "Width" }
+                XCTAssertEqual(width?["Value"] as? String, expected.width, identifier)
+            }
         }
     }
 
@@ -222,15 +250,93 @@ final class DeviceProfileBuilderTests: XCTestCase {
         XCTAssertEqual(builder.deviceName, "Devon の iPad")
     }
 
+    /// Every generation must send the same top-level schema; only values differ.
+    /// The key list is a literal so a dropped or misspelled key fails here.
+    func testEveryGenerationBuildsTheSameTopLevelKeys() {
+        let expected: Set<String> = [
+            "Name", "MaxStreamingBitrate", "MaxStaticBitrate", "MusicStreamingTranscodingBitrate",
+            "TimelineOffsetSeconds", "TranscodingProfiles", "DirectPlayProfiles",
+            "ContainerProfiles", "CodecProfiles", "SubtitleProfiles", "ResponseProfiles",
+        ]
+        let bitrates: [(DeviceGeneration, Int)] = [
+            (.appleTVHD, 20_000_000), (.appleTV4K, 80_000_000), (.iPad, 80_000_000),
+            (.iPhone, 20_000_000),
+        ]
+        for (generation, bitrate) in bitrates {
+            let profile = DeviceProfileBuilder(generation: generation, hardwareHEVC: true).build()
+            XCTAssertEqual(Set(profile.keys), expected, "\(generation)")
+            XCTAssertEqual(profile["MaxStreamingBitrate"] as? Int, bitrate, "\(generation)")
+            XCTAssertEqual(profile["MaxStaticBitrate"] as? Int, bitrate, "\(generation)")
+        }
+    }
+
+    func testApplicationVersionDefaultsToTheHostBundleVersion() {
+        let bundled =
+            Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        XCTAssertEqual(
+            DeviceProfileBuilder(generation: .iPad).applicationVersion, bundled ?? "1.0.0")
+        XCTAssertEqual(
+            DeviceProfileBuilder(generation: .iPad, applicationVersion: "9.8.7").applicationVersion,
+            "9.8.7")
+    }
+
     // MARK: - Subtitle profiles
 
-    func testSubtitleProfileMethods() throws {
-        let profile = DeviceProfileBuilder(generation: .appleTV4K, hardwareHEVC: true).build()
-        let subs = try XCTUnwrap(profile["SubtitleProfiles"] as? [[String: Any]])
-        let vtt = try XCTUnwrap(subs.first { ($0["Format"] as? String) == "vtt" })
-        XCTAssertEqual(vtt["Method"] as? String, "External")
-        let pgs = try XCTUnwrap(subs.first { ($0["Format"] as? String) == "pgssub" })
-        XCTAssertEqual(pgs["Method"] as? String, "Encode")
+    private static let allGenerations: [DeviceGeneration] = [
+        .appleTVHD, .appleTV4K, .iPad, .iPhone, .simulator, .unknown("x"),
+    ]
+
+    /// Regression: `vtt`/`srt` used to be offered as `External` first. Nothing
+    /// in the app loads a `DeliveryUrl`, so those subtitles never appeared.
+    /// The whole ordered list is a literal: order is the server's preference.
+    func testSubtitleProfilesDeliverTextInHLSAndBurnInImages() throws {
+        let expected = [
+            "vtt:Hls", "srt:Hls", "ass:Encode", "ssa:Encode",
+            "pgssub:Encode", "dvbsub:Encode", "dvdsub:Encode",
+        ]
+        for generation in Self.allGenerations {
+            let builder = DeviceProfileBuilder(generation: generation, hardwareHEVC: true)
+            let subs = try XCTUnwrap(builder.build()["SubtitleProfiles"] as? [[String: Any]])
+            let rows = try subs.map {
+                "\(try XCTUnwrap($0["Format"] as? String)):\(try XCTUnwrap($0["Method"] as? String))"
+            }
+            XCTAssertEqual(rows, expected, "\(generation)")
+            XCTAssertEqual(subs.first?["Format"] as? String, "vtt", "\(generation)")
+            XCTAssertEqual(subs.first?["Method"] as? String, "Hls", "\(generation)")
+            XCTAssertFalse(
+                subs.contains { $0["Method"] as? String == "External" },
+                "\(generation): the app cannot load external subtitle files")
+            // The settings screen reads this list; it must describe what is sent.
+            XCTAssertEqual(
+                builder.subtitleSupport.map { "\($0.format):\($0.method.rawValue)" }, expected)
+        }
+    }
+
+    /// Checked on the serialised PlaybackInfo body, where the flag has to be a
+    /// JSON boolean on every HLS profile and only there.
+    func testHLSTranscodingProfilesListSubtitlesInTheManifest() throws {
+        for generation in Self.allGenerations {
+            let request = PlaybackInfoRequest(
+                itemId: "i", userId: "u", maxStreamingBitrate: 1,
+                deviceProfile: DeviceProfileBuilder(generation: generation, hardwareHEVC: true)
+                    .build(),
+                audioStreamIndex: nil, subtitleStreamIndex: nil)
+            let data = try XCTUnwrap(try request.bodyData())
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let profile = try XCTUnwrap(body["DeviceProfile"] as? [String: Any])
+            let transcoding = try XCTUnwrap(profile["TranscodingProfiles"] as? [[String: Any]])
+
+            let hls = transcoding.filter { $0["Protocol"] as? String == "hls" }
+            XCTAssertEqual(hls.compactMap { $0["Container"] as? String }, ["mp4", "ts"])
+            for entry in hls {
+                XCTAssertEqual(
+                    entry["EnableSubtitlesInManifest"] as? Bool, true,
+                    "\(generation) \(entry["Container"] ?? "")")
+            }
+            for entry in transcoding where entry["Protocol"] as? String != "hls" {
+                XCTAssertNil(entry["EnableSubtitlesInManifest"], "\(generation): no manifest")
+            }
+        }
     }
 
     // MARK: - PlaybackInfo request body

@@ -49,12 +49,23 @@ public struct MediaTrickplayInfo: Sendable, Codable, Hashable {
         self.intervalMs = intervalMs
     }
 
-    public var thumbnailsPerTile: Int { tileWidth * tileHeight }
+    /// Zero when the server reported a tile grid that cannot exist.
+    public var thumbnailsPerTile: Int {
+        guard tileWidth > 0, tileHeight > 0 else { return 0 }
+        let (count, overflow) = tileWidth.multipliedReportingOverflow(by: tileHeight)
+        return overflow ? 0 : count
+    }
 
-    /// Locate the sprite tile + slot for a given playback position.
+    /// Locate the sprite tile + slot for a given playback position. Nil when the
+    /// position is invalid or past the last tile, or the server sent unusable
+    /// dimensions.
     public func frame(atSeconds seconds: TimeInterval) -> Frame? {
-        guard intervalMs > 0, thumbnailsPerTile > 0 else { return nil }
-        let n = max(0, Int((seconds * 1000) / TimeInterval(intervalMs)))
+        let thumbnailsPerTile = thumbnailsPerTile
+        guard width > 0, height > 0, intervalMs > 0, thumbnailsPerTile > 0,
+            seconds.isFinite, seconds >= 0,
+            // Nil when the index does not fit, or the multiplication reached infinity.
+            let n = Int(exactly: (seconds * 1000 / TimeInterval(intervalMs)).rounded(.down))
+        else { return nil }
         let tile = n / thumbnailsPerTile
         guard tile < tileCount else { return nil }
         let within = n % thumbnailsPerTile

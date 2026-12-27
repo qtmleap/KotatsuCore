@@ -1,5 +1,5 @@
-import Foundation
 import Alamofire
+import Foundation
 
 /// Real implementation of `MediaService`. Every endpoint documented in the
 /// contract maps 1:1 to a Jellyfin route via a `JFRequest`; call sites here
@@ -78,22 +78,41 @@ public struct JellyfinMediaService: MediaService {
 
     public func fetchGenres(for kind: MediaKind) async throws -> [String] {
         let uid = try userId
-        let result = try await http.send(GenresRequest(
-            userId: uid,
-            includeItemTypes: Self.mapKind(kind)
-        ))
+        let result = try await http.send(
+            GenresRequest(
+                userId: uid,
+                includeItemTypes: Self.mapKind(kind)
+            ))
         return result.items.compactMap { $0.name?.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
     }
 
     public func fetchItems(inGenre genre: String, kind: MediaKind) async throws -> [MediaItem] {
         let uid = try userId
-        let result = try await http.send(ItemsByGenreRequest(
-            userId: uid,
-            genre: genre,
-            includeItemTypes: Self.mapKind(kind)
-        ))
+        let result = try await http.send(
+            ItemsByGenreRequest(
+                userId: uid,
+                genre: genre,
+                includeItemTypes: Self.mapKind(kind)
+            ))
         return result.items.map { $0.toMediaItem(server: server) }
+    }
+
+    // MARK: - Library
+
+    public func fetchLibraryPage(_ query: LibraryQuery) async throws -> LibraryPage {
+        let uid = try userId
+        let result = try await http.send(
+            LibraryPageRequest(
+                userId: uid, includeItemTypes: Self.mapKind(query.kind), page: query))
+        // Offsets advance from the index we asked for: a server echoing a stale
+        // `StartIndex` would otherwise make the caller request the same page again.
+        let startIndex = query.startIndex
+        return LibraryPage(
+            items: result.items.map { $0.toMediaItem(server: server) },
+            totalCount: result.totalRecordCount ?? (startIndex + result.items.count),
+            startIndex: startIndex
+        )
     }
 
     // MARK: - Detail / series
@@ -118,18 +137,20 @@ public struct JellyfinMediaService: MediaService {
         guard let sid = season.seriesId else {
             throw JellyfinAPIError.missingField("SeriesId")
         }
-        let result = try await http.send(EpisodesRequest(seriesId: sid, userId: uid, seasonId: seasonId))
+        let result = try await http.send(
+            EpisodesRequest(seriesId: sid, userId: uid, seasonId: seasonId))
         return result.items.map { $0.toEpisode(server: server) }
     }
 
     public func fetchNextEpisode(seriesId: String) async throws -> Episode? {
         let uid = try userId
-        let result = try await http.send(NextUpRequest(
-            userId: uid,
-            seriesId: seriesId,
-            limit: 1,
-            fields: "Overview,PrimaryImageAspectRatio"
-        ))
+        let result = try await http.send(
+            NextUpRequest(
+                userId: uid,
+                seriesId: seriesId,
+                limit: 1,
+                fields: "Overview,PrimaryImageAspectRatio"
+            ))
         return result.items.first.map { $0.toEpisode(server: server) }
     }
 
@@ -139,11 +160,12 @@ public struct JellyfinMediaService: MediaService {
         guard !query.isEmpty else { return [] }
         let uid = try userId
         let includeTypes = kind.map(Self.mapKind(_:)) ?? "Movie,Series,Episode"
-        let result = try await http.send(SearchHintsRequest(
-            userId: uid,
-            searchTerm: query,
-            includeItemTypes: includeTypes
-        ))
+        let result = try await http.send(
+            SearchHintsRequest(
+                userId: uid,
+                searchTerm: query,
+                includeItemTypes: includeTypes
+            ))
         return result.searchHints.compactMap { $0.toMediaItem(server: server) }
     }
 

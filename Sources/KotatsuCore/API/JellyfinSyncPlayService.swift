@@ -8,402 +8,314 @@ import os
 ///   receives `GroupUpdate` messages and translates them into
 ///   `SyncPlayEvent`s on the public `AsyncStream`.
 public actor JellyfinSyncPlayService: SyncPlayService {
-    private let http: JellyfinHTTPClient
-    private let logger = Logger(subsystem: "app.jellyfin.tvos", category: "syncplay")
+    let http: JellyfinHTTPClient
+    let logger = Logger(subsystem: "app.jellyfin.tvos", category: "syncplay")
 
-    private var _currentGroup: SyncPlayGroup?
-    private var socketTask: URLSessionWebSocketTask?
-    private var listenerTask: Task<Void, Never>?
-    private var keepAliveTask: Task<Void, Never>?
-    private let urlSession: URLSession
+    /// The group we are in or, while `provisionalEpoch` is set, only joining. The
+    /// transport serves both; `currentGroup` publishes only a confirmed one.
+    var _currentGroup: SyncPlayGroup? {
+        didSet {
+            // Same group identity (e.g. a GroupJoined refresh in another
+            // UUID spelling) keeps the record; any other change drops it.
+            if oldValue.map({ Self.normalizedId($0.id) })
+                != _currentGroup.map({ Self.normalizedId($0.id) })
+            {
+                hasGroupActionOnCurrentSocket = false
+            }
+            // Whatever replaces a provisional group is better informed.
+            provisionalEpoch = nil
+        }
+    }
+    /// The epoch of the join behind `_currentGroup` while the server has not
+    /// confirmed it. See `joinGroup`.
+    var provisionalEpoch: UInt64? {
+        didSet {
+            if provisionalEpoch == nil {
+                confirmedGroupBehindProvisional = nil
+                confirmationDeadline = nil
+            }
+        }
+    }
+    /// The confirmed membership that a provisional group was published over. It
+    /// is still ours if that join was refused, as the server checks a join before
+    /// it leaves the previous group. Never set without `provisionalEpoch`.
+    var confirmedGroupBehindProvisional: SyncPlayGroup?
+    /// When the provisional group is given up. Set exactly while there is one, and
+    /// kept when it is only described anew.
+    var confirmationDeadline: ContinuousClock.Instant? {
+        didSet { scheduleConfirmationTimeout() }
+    }
+    /// Sleeps until `confirmationDeadline`.
+    var confirmationTask: Task<Void, Never>?
+    /// True once a group REST action was dispatched while a group was cached
+    /// and the current socket was allocated. Only then may a zero-GUID
+    /// `NotInGroup` be read as rejecting the cached group. Known limit: an
+    /// obsolete unscoped rejection arriving after a new join AND a new action
+    /// is fundamentally uncorrelated; we only guard the post-join, pre-action
+    /// window.
+    var hasGroupActionOnCurrentSocket = false
+    var socketTask: URLSessionWebSocketTask?
+    var listenerTask: Task<Void, Never>?
+    var keepAliveTask: Task<Void, Never>?
+    /// Bumped whenever the socket is opened or dropped, so a loop that outlives
+    /// its own socket can tell it no longer owns the shared state.
+    var socketGeneration: UInt = 0
+    /// Until when a membership change waits for the current socket; nil when it is
+    /// ready or there is none. See `prepareSocket`.
+    var socketReadyDeadline: ContinuousClock.Instant? {
+        didSet { socketReadyWait?.cancel() }
+    }
+    /// The wait of the newest membership change; cancelling it makes it look again.
+    var socketReadyWait: Task<Void, Never>?
+    /// The epochs of the joins, creations and leaves that have not returned yet.
+    var pendingMembershipRequests: Set<UInt64> = []
+    var isShutDown = false
+    /// Non-nil only while a backoff delay is pending.
+    var reconnectTask: Task<Void, Never>?
+    /// Failed attempts since the last received frame; indexes `reconnectDelays`.
+    var reconnectAttempt = 0
+    var clockEstimator = SyncPlayClockEstimator()
+    /// Non-nil only while a background clock measurement is running.
+    var clockSyncTask: Task<Void, Never>?
+    /// Non-nil only while `createGroup` is in flight and nothing newer took over.
+    var pendingCreation: SyncPlayPendingCreation?
+    /// The newest membership change that took effect. Every create, join, leave,
+    /// disconnect and shutdown carries its own epoch and may publish its outcome
+    /// only while that epoch is still this one.
+    var membershipEpoch: UInt64 = 0
+    /// The last epoch handed out. Runs ahead of `membershipEpoch` while a change
+    /// awaits the server, so that one which fails supersedes nothing.
+    var lastIssuedMembershipEpoch: UInt64 = 0
+    /// Joins the server has not answered over the socket yet, by epoch. A newer
+    /// change that takes effect drops them. See `joinGroup`.
+    var unresolvedJoins: [UInt64: SyncPlayUnresolvedJoin] = [:]
 
-    private let eventContinuation: AsyncStream<SyncPlayEvent>.Continuation
+    /// The last list read, to describe a group before the next one arrives.
+    var lastListedGroups: [SyncPlayGroup] = []
+
+    let urlSession: URLSession
+    let reconnectDelays: [Duration]
+    let keepAliveInterval: Duration
+    let sendKeepAlive: KeepAliveSender
+    /// How long a join or creation waits for a connecting socket.
+    let socketReadyTimeout: Duration
+    /// How long a creation answered with 204 waits for its `GroupJoined`.
+    let groupJoinedGrace: Duration
+    /// How long a join that returned unconfirmed can still take a refusal.
+    let joinResolutionTimeout: Duration
+    /// How long the server has to confirm a join it accepted.
+    let joinConfirmationTimeout: Duration
+
+    let eventContinuation: AsyncStream<SyncPlayEvent>.Continuation
     public nonisolated let events: AsyncStream<SyncPlayEvent>
 
-    public init(http: JellyfinHTTPClient, urlSession: URLSession = .shared) {
+    /// `reconnectDelays` are the waits before each successive reconnect of a
+    /// dropped socket while in a group; the last one repeats. Empty disables
+    /// automatic reconnects. `joinConfirmationTimeout` is how long a join may stay
+    /// pending before `SyncPlayEvent.joinTimedOut` gives it up.
+    public init(
+        http: JellyfinHTTPClient,
+        urlSession: URLSession = .shared,
+        reconnectDelays: [Duration] = JellyfinSyncPlayService.defaultReconnectDelays,
+        joinConfirmationTimeout: Duration = JellyfinSyncPlayService.defaultJoinConfirmationTimeout
+    ) {
+        self.init(
+            http: http, urlSession: urlSession, reconnectDelays: reconnectDelays,
+            keepAliveInterval: .seconds(30),
+            sendKeepAlive: { try await $0.send(.string(#"{"MessageType":"KeepAlive"}"#)) },
+            joinConfirmationTimeout: joinConfirmationTimeout)
+    }
+
+    /// Timing- and keepalive-injecting initializer for transport tests.
+    init(
+        http: JellyfinHTTPClient,
+        urlSession: URLSession,
+        reconnectDelays: [Duration],
+        keepAliveInterval: Duration,
+        sendKeepAlive: @escaping KeepAliveSender,
+        socketReadyTimeout: Duration = JellyfinSyncPlayService.defaultSocketReadyTimeout,
+        groupJoinedGrace: Duration = .seconds(3),
+        joinResolutionTimeout: Duration = .seconds(30),
+        joinConfirmationTimeout: Duration = JellyfinSyncPlayService.defaultJoinConfirmationTimeout
+    ) {
         self.http = http
         self.urlSession = urlSession
-        var continuation: AsyncStream<SyncPlayEvent>.Continuation!
-        self.events = AsyncStream { continuation = $0 }
+        self.reconnectDelays = reconnectDelays
+        self.keepAliveInterval = keepAliveInterval
+        self.sendKeepAlive = sendKeepAlive
+        self.socketReadyTimeout = socketReadyTimeout
+        self.groupJoinedGrace = groupJoinedGrace
+        self.joinResolutionTimeout = joinResolutionTimeout
+        self.joinConfirmationTimeout = joinConfirmationTimeout
+        let (events, continuation) = AsyncStream<SyncPlayEvent>.makeStream()
+        self.events = events
         self.eventContinuation = continuation
     }
 
     deinit {
+        confirmationTask?.cancel()
+        reconnectTask?.cancel()
+        clockSyncTask?.cancel()
         listenerTask?.cancel()
         keepAliveTask?.cancel()
         socketTask?.cancel(with: .goingAway, reason: nil)
         eventContinuation.finish()
     }
 
+    // MARK: - Lifecycle
+
+    public func disconnect() async {
+        // A change still in flight must not reopen the transport afterwards.
+        commitMembershipChange(beginMembershipChange())
+        // Its confirmation could only come over the socket.
+        if provisionalEpoch != nil { dropProvisionalGroup() }
+        disconnectSocket()
+    }
+
+    public func shutdown() async {
+        guard !isShutDown else { return }
+        commitMembershipChange(beginMembershipChange())
+        isShutDown = true
+        clockSyncTask?.cancel()
+        disconnectSocket()
+        _currentGroup = nil
+        eventContinuation.finish()
+    }
+
     // MARK: - Public state
 
-    public var currentGroup: SyncPlayGroup? { _currentGroup }
+    public var currentGroup: SyncPlayGroup? {
+        provisionalEpoch == nil ? _currentGroup : confirmedGroupBehindProvisional
+    }
+
+    public var membershipState: SyncPlayMembershipState {
+        guard let group = _currentGroup else { return .none }
+        return provisionalEpoch == nil ? .joined(group) : .joining(group)
+    }
+
+    // MARK: - Membership epoch
+
+    /// Call when a membership change starts, before its first suspension.
+    func beginMembershipChange() -> UInt64 {
+        lastIssuedMembershipEpoch += 1
+        // An older change still waiting for the socket gives way.
+        socketReadyWait?.cancel()
+        return lastIssuedMembershipEpoch
+    }
+
+    /// Call once a change took effect. Supersedes every older one, including a
+    /// creation still trying to identify its group.
+    /// - Returns: false when a newer change already took effect or the service was
+    ///   shut down; the caller then neither touches the membership nor emits.
+    @discardableResult
+    func commitMembershipChange(_ epoch: UInt64) -> Bool {
+        guard !isShutDown, epoch > membershipEpoch else { return false }
+        membershipEpoch = epoch
+        unresolvedJoins = unresolvedJoins.filter { $0.key >= epoch }
+        if let creation = pendingCreation, creation.epoch < epoch {
+            pendingCreation = nil
+            creation.graceTask?.cancel()
+        }
+        return true
+    }
 
     // MARK: - Group management
 
-    public func availableGroups() async throws -> [SyncPlayGroup] {
-        // Piggy-back on the periodic /List poll to keep the WebSocket alive.
-        // Jellyfin's group broadcast targets the SessionIds that were
-        // registered when /SyncPlay/Join arrived; if our WS wasn't already
-        // connected at that moment the server may not associate later WS
-        // traffic with the group, and we'd silently miss every
-        // SyncPlayGroupUpdate. Opening the socket up-front avoids that
-        // ordering trap.
-        await ensureSocketConnected()
-        let groups = try await http.send(SyncPlayListRequest())
-        return groups.map { $0.toDomain() }
-    }
-
-    public func createGroup(name: String) async throws -> SyncPlayGroup {
-        // Snapshot the group list BEFORE creation so the 204 branch has a way
-        // to identify the freshly-created group (see fallback below).
-        let priorIds = Set(((try? await http.send(SyncPlayListRequest())) ?? []).map(\.groupId))
-
-        let response = try await http.send(SyncPlayNewGroupRequest(groupName: name))
-
-        let dto: SyncPlayGroupInfoDTO
-        if let response {
-            // Happy path — server returned 200 with the GroupInfoDto.
-            dto = response
-        } else {
-            // 204 fallback: server confirmed creation but didn't hand us the
-            // DTO. Re-fetch `/List` and pick the group that wasn't there
-            // before — that's ours. Server-side the caller is auto-joined
-            // to the new group, so it must be in the list.
-            let after = try await http.send(SyncPlayListRequest())
-            guard let created = after.first(where: { !priorIds.contains($0.groupId) }) else {
-                throw JellyfinAPIError.decoding(
-                    underlying: "SyncPlay/New succeeded but no new group was found in /SyncPlay/List"
-                )
-            }
-            dto = created
-        }
-
-        let group = dto.toDomain()
-        _currentGroup = group
-        await ensureSocketConnected()
-        eventContinuation.yield(.groupChanged(group))
-        return group
-    }
-
-    public func joinGroup(id: String) async throws {
-        _ = try await http.send(SyncPlayJoinRequest(groupId: id))
-        let groups = try await availableGroups()
-        if let group = groups.first(where: { $0.id == id }) {
-            _currentGroup = group
-            eventContinuation.yield(.groupChanged(group))
-        }
-        await ensureSocketConnected()
-    }
-
     public func leaveGroup() async throws {
+        let epoch = beginMembershipChange()
+        pendingMembershipRequests.insert(epoch)
+        defer { finishMembershipRequest(epoch) }
+        hasGroupActionOnCurrentSocket = false
         _ = try await http.send(SyncPlayLeaveRequest())
+        guard commitMembershipChange(epoch) else { return }
         _currentGroup = nil
+        // Reconnecting only serves a member.
+        cancelReconnect()
         eventContinuation.yield(.disconnected)
     }
 
     // MARK: - Playback commands
 
     public func requestPlay(positionSeconds: TimeInterval) async {
+        try? await sendPlay()
+    }
+
+    public func requestPause(positionSeconds: TimeInterval) async {
+        try? await sendPause()
+    }
+
+    public func requestSeek(positionSeconds: TimeInterval) async {
+        try? await sendSeek(toSeconds: positionSeconds)
+    }
+
+    public func sendPlay() async throws {
         // The spec's Unpause endpoint takes no body — server uses the
         // group's own tracked position for the resumption anchor. We used
         // to send an extra Seek here to force our local position onto the
         // group; that behaviour is now covered by the server pushing back
         // a Seek command inside its Unpause broadcast when catch-up is
         // needed, so double-writing was just adding races.
-        do {
-            _ = try await http.send(SyncPlayUnpauseRequest())
-        } catch {
-            logger.warning("requestPlay failed: \(String(describing: error), privacy: .public)")
-        }
+        try await deliverGroupAction("sendPlay", SyncPlayUnpauseRequest())
     }
 
-    public func requestPause(positionSeconds: TimeInterval) async {
-        do {
-            _ = try await http.send(SyncPlayPauseRequest())
-        } catch {
-            logger.warning("requestPause failed: \(String(describing: error), privacy: .public)")
-        }
+    public func sendPause() async throws {
+        try await deliverGroupAction("sendPause", SyncPlayPauseRequest())
     }
 
-    public func requestSeek(positionSeconds: TimeInterval) async {
-        do {
-            _ = try await http.send(SyncPlaySeekRequest(positionTicks: Int64(positionSeconds * 10_000_000)))
-        } catch {
-            logger.warning("requestSeek failed: \(String(describing: error), privacy: .public)")
-        }
+    public func sendSeek(toSeconds positionSeconds: TimeInterval) async throws {
+        try await deliverGroupAction(
+            "sendSeek",
+            SyncPlaySeekRequest(positionTicks: PlaybackTicks.ticks(fromSeconds: positionSeconds)))
     }
 
     // MARK: - Queue + client state
 
     public func setNewQueue(itemIds: [String], startPositionSeconds: TimeInterval) async throws {
-        let ticks = Int64(startPositionSeconds * 10_000_000)
-        _ = try await http.send(SyncPlaySetNewQueueRequest(
-            itemIds: itemIds,
-            startPositionTicks: ticks
-        ))
+        let ticks = PlaybackTicks.ticks(fromSeconds: startPositionSeconds)
+        recordGroupAction()
+        _ = try await http.send(
+            SyncPlaySetNewQueueRequest(itemIds: itemIds, startPositionTicks: ticks))
     }
 
-    public func notifyReady(positionSeconds: TimeInterval, isPlaying: Bool, playlistItemId: String?) async {
-        do {
-            _ = try await http.send(SyncPlayReadyRequest(
-                positionTicks: Int64(positionSeconds * 10_000_000),
+    public func sendReady(
+        positionSeconds: TimeInterval, isPlaying: Bool, playlistItemId: String?
+    ) async throws {
+        try await deliverGroupAction(
+            "sendReady",
+            SyncPlayReadyRequest(
+                positionTicks: PlaybackTicks.ticks(fromSeconds: positionSeconds),
                 isPlaying: isPlaying,
                 playlistItemId: playlistItemId,
-                when: Date()
+                when: serverNow
             ))
-        } catch {
-            logger.warning("notifyReady failed: \(String(describing: error), privacy: .public)")
-        }
     }
 
-    public func notifyBuffering(positionSeconds: TimeInterval, isPlaying: Bool, playlistItemId: String?) async {
-        do {
-            _ = try await http.send(SyncPlayBufferingRequest(
-                positionTicks: Int64(positionSeconds * 10_000_000),
+    public func notifyBuffering(
+        positionSeconds: TimeInterval, isPlaying: Bool, playlistItemId: String?
+    ) async throws {
+        try await deliverGroupAction(
+            "notifyBuffering",
+            SyncPlayBufferingRequest(
+                positionTicks: PlaybackTicks.ticks(fromSeconds: positionSeconds),
                 isPlaying: isPlaying,
                 playlistItemId: playlistItemId,
-                when: Date()
+                when: serverNow
             ))
-        } catch {
-            logger.warning("notifyBuffering failed: \(String(describing: error), privacy: .public)")
-        }
     }
 
-    public func stopGroup() async {
+    public func stopGroup() async throws {
+        try await deliverGroupAction("stopGroup", SyncPlayStopRequest())
+    }
+
+    /// Sends a group command; a failure is logged and rethrown.
+    private func deliverGroupAction<R: JFRequest>(_ name: String, _ request: R) async throws {
+        recordGroupAction()
         do {
-            _ = try await http.send(SyncPlayStopRequest())
+            _ = try await http.send(request)
         } catch {
-            logger.warning("stopGroup failed: \(String(describing: error), privacy: .public)")
-        }
-    }
-
-    // MARK: - WebSocket
-
-    private func ensureSocketConnected() async {
-        if socketTask != nil {
-            AppLogger.debug("SyncPlay WS: already connected")
-            return
-        }
-        guard let token = http.accessToken, !token.isEmpty else {
-            AppLogger.warning("SyncPlay WS: no access token, refusing to connect")
-            return
-        }
-        let scheme = http.server.url.scheme?.lowercased() == "https" ? "wss" : "ws"
-        var comps = URLComponents()
-        comps.scheme = scheme
-        comps.host = http.server.url.host
-        comps.port = http.server.url.port
-        var basePath = http.server.url.path
-        if basePath.hasSuffix("/") { basePath.removeLast() }
-        comps.path = basePath + "/socket"
-        comps.queryItems = [
-            URLQueryItem(name: "ApiKey", value: token),
-            URLQueryItem(name: "deviceId", value: http.deviceId)
-        ]
-        guard let url = comps.url else {
-            AppLogger.error("SyncPlay WS: could not build socket URL")
-            return
-        }
-        AppLogger.info("SyncPlay WS: connecting")
-        let task = urlSession.webSocketTask(with: url)
-        self.socketTask = task
-        task.resume()
-        listenerTask = Task { [weak self] in
-            await self?.listenLoop()
-        }
-        // Jellyfin's server pushes a `ForceKeepAlive` frame right after
-        // handshake indicating its own idle timeout — the safe default is
-        // to ping every 30 seconds regardless, well under the usual 60s
-        // Jellyfin cutoff. Without this the socket goes silent, the server
-        // eventually drops it, and every SyncPlay command misses.
-        keepAliveTask = Task { [weak self] in
-            await self?.keepAliveLoop()
-        }
-    }
-
-    private func listenLoop() async {
-        guard let task = socketTask else { return }
-        AppLogger.info("SyncPlay WS: listen loop started")
-        while !Task.isCancelled {
-            do {
-                let message = try await task.receive()
-                await handle(message: message)
-            } catch {
-                let nsError = error as NSError
-                AppLogger.warning("SyncPlay WS: receive ended — \(nsError.domain) \(nsError.code)")
-                // A failed socket does not end the server-side membership.
-                // Explicit leave/rejection paths still publish disconnected.
-                if _currentGroup == nil { eventContinuation.yield(.disconnected) }
-                socketTask = nil
-                keepAliveTask?.cancel()
-                keepAliveTask = nil
-                return
-            }
-        }
-        AppLogger.info("SyncPlay WS: listen loop cancelled")
-    }
-
-    /// Client-side keepalive. Jellyfin expects periodic `KeepAlive` frames
-    /// or it will drop the socket after a minute or so. Silent socket ≡
-    /// missed SyncPlay commands, which is invisible to the user until they
-    /// wonder why pause doesn't propagate.
-    private func keepAliveLoop() async {
-        while !Task.isCancelled, let task = socketTask {
-            try? await Task.sleep(for: .seconds(30))
-            if Task.isCancelled { return }
-            let frame = #"{"MessageType":"KeepAlive"}"#
-            do {
-                try await task.send(.string(frame))
-            } catch {
-                let nsError = error as NSError
-                AppLogger.warning("SyncPlay WS: keepalive send failed — \(nsError.domain) \(nsError.code)")
-                return
-            }
-        }
-    }
-
-    /// WebSocket message router. Jellyfin's socket multiplexes many message
-    /// types onto the same connection; we only care about `SyncPlayCommand`
-    /// (Unpause/Pause/Stop/Seek from the server) and `SyncPlayGroupUpdate`
-    /// (membership/state/queue changes). Everything else is dropped.
-    private func handle(message: URLSessionWebSocketTask.Message) async {
-        let data: Data
-        switch message {
-        case let .string(s):
-            guard let d = s.data(using: .utf8) else { return }
-            data = d
-        case let .data(d):
-            data = d
-        @unknown default: return
-        }
-        // Log every raw frame we see so a session-registration bug where
-        // the server drops us from group broadcasts is visible in the log
-        // rather than silent. Capped at 300 chars so a big PlayQueue payload
-        // doesn't drown the file.
-        let preview = String(data: data.prefix(300), encoding: .utf8) ?? "<binary>"
-        AppLogger.debug("SyncPlay WS raw ← \(preview)")
-        do {
-            // First peek at MessageType to pick the right typed decoder —
-            // decoding the whole polymorphic envelope in one pass would
-            // require modelling every message variant, so the two-pass
-            // approach keeps the surface area small.
-            let envelope = try JellyfinJSON.decoder.decode(WebSocketMessageDTO.self, from: data)
-            switch envelope.messageType {
-            case "SyncPlayCommand":
-                AppLogger.info("SyncPlay WS ← SyncPlayCommand (\(data.count) bytes)")
-                handleSyncPlayCommand(data: data)
-            case "SyncPlayGroupUpdate":
-                AppLogger.info("SyncPlay WS ← SyncPlayGroupUpdate (\(data.count) bytes)")
-                handleSyncPlayGroupUpdate(data: data)
-            case "ForceKeepAlive":
-                // Server telling us its idle-timeout. Our own keepalive
-                // loop already sends every 30s, well under any sane
-                // timeout, so we just log and move on.
-                AppLogger.debug("SyncPlay WS ← ForceKeepAlive")
-            case "KeepAlive":
-                break
-            default:
-                AppLogger.debug("SyncPlay WS ← \(envelope.messageType) (ignored)")
-            }
-        } catch {
-            AppLogger.warning("SyncPlay WS: decode ignored — \(String(describing: error))")
-        }
-    }
-
-    private func handleSyncPlayCommand(data: Data) {
-        guard
-            let message = try? JellyfinJSON.decoder.decode(SyncPlayCommandMessageDTO.self, from: data),
-            let cmd = message.data,
-            let commandName = cmd.command
-        else { return }
-
-        // PositionTicks is nullable in the spec (Pause without a target
-        // position is legal). Fall back to 0 so downstream player logic
-        // can still make a decision, though it'll usually just pause where
-        // it is.
-        let seconds: TimeInterval = cmd.positionTicks.map { TimeInterval($0) / 10_000_000 } ?? 0
-
-        AppLogger.info("SyncPlay WS SendCommand: \(commandName) @ \(seconds)s")
-        switch commandName {
-        case "Unpause":
-            eventContinuation.yield(.play(positionSeconds: seconds))
-        case "Pause":
-            eventContinuation.yield(.pause(positionSeconds: seconds))
-        case "Seek":
-            eventContinuation.yield(.seek(positionSeconds: seconds))
-        case "Stop":
-            eventContinuation.yield(.stop)
-        default:
-            logger.debug("Unknown SyncPlay command: \(commandName, privacy: .public)")
-        }
-    }
-
-    private func handleSyncPlayGroupUpdate(data: Data) {
-        // The `Data` field of a GroupUpdate is polymorphic on its inner
-        // `Type`, so we decode it via JSONSerialization to avoid modelling
-        // every variant. The dictionary walk here is deliberately shallow —
-        // we only care about a handful of update kinds.
-        guard
-            let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-            let update = root["Data"] as? [String: Any],
-            let type = update["Type"] as? String
-        else { return }
-
-        AppLogger.info("SyncPlay WS GroupUpdate: \(type)")
-        switch type {
-        case "GroupJoined":
-            // `Data.Data` is a full GroupInfoDto — pull it out via re-encode
-            // so we go through the same PascalCase-aware decoder as REST
-            // responses. Cheaper than hand-parsing every field.
-            if let inner = update["Data"],
-               let innerData = try? JSONSerialization.data(withJSONObject: inner),
-               let dto = try? JellyfinJSON.decoder.decode(SyncPlayGroupInfoDTO.self, from: innerData) {
-                let group = dto.toDomain()
-                _currentGroup = group
-                eventContinuation.yield(.groupChanged(group))
-            }
-        case "GroupLeft":
-            _currentGroup = nil
-            eventContinuation.yield(.disconnected)
-        case "UserJoined":
-            if let username = update["Data"] as? String {
-                eventContinuation.yield(.participantJoined(
-                    SyncPlayParticipant(id: username, userName: username, isOnline: true)
-                ))
-            }
-        case "UserLeft":
-            if let username = update["Data"] as? String {
-                eventContinuation.yield(.participantLeft(username))
-            }
-        case "PlayQueue":
-            if let inner = update["Data"],
-               let innerData = try? JSONSerialization.data(withJSONObject: inner),
-               let dto = try? JellyfinJSON.decoder.decode(PlayQueueUpdateDTO.self, from: innerData),
-               let playlist = dto.playlist,
-               let idx = dto.playingItemIndex, playlist.indices.contains(idx) {
-                let item = playlist[idx]
-                let seconds = TimeInterval(dto.startPositionTicks ?? 0) / 10_000_000
-                eventContinuation.yield(.queueUpdated(
-                    itemId: item.itemId,
-                    playlistItemId: item.playlistItemId,
-                    startPositionSeconds: seconds,
-                    isPlaying: dto.isPlaying ?? false
-                ))
-            }
-        case "StateUpdate":
-            // No dedicated event yet — the important state changes
-            // (Playing/Paused) are already conveyed by the SyncPlayCommand
-            // messages that accompany them.
-            break
-        case "NotInGroup", "GroupDoesNotExist":
-            // Server rejected an action because our group state is stale.
-            _currentGroup = nil
-            eventContinuation.yield(.disconnected)
-        case "LibraryAccessDenied":
-            logger.warning("SyncPlay library access denied")
-        default:
-            logger.debug("Unhandled GroupUpdate type: \(type, privacy: .public)")
+            logger.warning(
+                "\(name, privacy: .public) failed: \(String(describing: error), privacy: .public)")
+            throw error
         }
     }
 }

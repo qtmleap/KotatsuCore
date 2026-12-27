@@ -288,7 +288,7 @@ private final class QuickConnectLoopbackServer: @unchecked Sendable {
     var body = Data("{}".utf8)
     switch (request.method, request.path) {
     case ("GET", "/QuickConnect/Connect"):
-      if request.query["Secret"] == secret {
+      if request.query["secret"] == secret {
         status = "200 OK"
         body = pollBody
       } else {

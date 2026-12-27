@@ -9,12 +9,19 @@ final class ScriptedHTTPServer: @unchecked Sendable {
         let method: String
         let path: String
         let headers: [String: String]
+        var body: Data = Data()
+        /// The access token in the `Authorization` header.
+        var token: String? {
+            headers["authorization"]?.firstMatch(of: /\bToken="([^"]*)"/).map { String($0.1) }
+        }
     }
     struct Response: Sendable {
         var status: Int = 200
         var headers: [String: String] = [:]
         var body: Data = Data("{}".utf8)
         var delay: TimeInterval = 0
+        /// Holds the response back until the test opens it.
+        var gate: Gate?
         static func json(_ object: Any, status: Int = 200) -> Response {
             Response(
                 status: status,
@@ -22,6 +29,29 @@ final class ScriptedHTTPServer: @unchecked Sendable {
         }
         static func redirect(to location: String) -> Response {
             Response(status: 302, headers: ["Location": location])
+        }
+    }
+
+    final class Gate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var isOpen = false
+        private var waiting: [() -> Void] = []
+
+        func open() {
+            let ready = lock.withLock {
+                isOpen = true
+                defer { waiting.removeAll() }
+                return waiting
+            }
+            ready.forEach { $0() }
+        }
+
+        fileprivate func whenOpen(_ work: @escaping () -> Void) {
+            let isReady = lock.withLock {
+                if !isOpen { waiting.append(work) }
+                return isOpen
+            }
+            if isReady { work() }
         }
     }
 
@@ -126,7 +156,13 @@ final class ScriptedHTTPServer: @unchecked Sendable {
                 headers[parts[0].lowercased()] = parts[1].trimmingCharacters(in: .whitespaces)
             }
         }
-        return Request(method: String(first[0]), path: String(first[1]), headers: headers)
+        // Wait for the whole body so the log never holds a partial payload.
+        let length = Int(headers["content-length"] ?? "") ?? 0
+        let body = data[end.upperBound...]
+        guard body.count >= length else { return nil }
+        return Request(
+            method: String(first[0]), path: String(first[1]), headers: headers,
+            body: Data(body.prefix(length)))
     }
 
     private func respond(_ request: Request, on connection: NWConnection) {
@@ -148,7 +184,9 @@ final class ScriptedHTTPServer: @unchecked Sendable {
                     connection.cancel()
                 })
         }
-        if response.delay > 0 {
+        if let gate = response.gate {
+            gate.whenOpen(send)
+        } else if response.delay > 0 {
             queue.asyncAfter(deadline: .now() + response.delay, execute: send)
         } else {
             send()

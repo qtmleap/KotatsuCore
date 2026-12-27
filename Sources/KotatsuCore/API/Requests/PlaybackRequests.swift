@@ -1,5 +1,5 @@
-import Foundation
 import Alamofire
+import Foundation
 
 // MARK: - PlaybackInfo (arbitrary JSON body with DeviceProfile)
 
@@ -43,7 +43,7 @@ struct PlaybackInfoRequest: JFRequest, @unchecked Sendable {
             "EnableDirectStream": true,
             "EnableTranscoding": true,
             "AllowVideoStreamCopy": true,
-            "AllowAudioStreamCopy": true
+            "AllowAudioStreamCopy": true,
         ]
         if let audioStreamIndex {
             dict["AudioStreamIndex"] = audioStreamIndex
@@ -51,7 +51,9 @@ struct PlaybackInfoRequest: JFRequest, @unchecked Sendable {
         if let subtitleStreamIndex {
             dict["SubtitleStreamIndex"] = subtitleStreamIndex
         }
-        self.bodyBytes = (try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys])) ?? Data("{}".utf8)
+        self.bodyBytes =
+            (try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys]))
+            ?? Data("{}".utf8)
     }
 
     var path: String { "/Items/\(itemId)/PlaybackInfo" }
@@ -59,7 +61,7 @@ struct PlaybackInfoRequest: JFRequest, @unchecked Sendable {
         [
             "UserId": userId,
             "AutoOpenLiveStream": "true",
-            "MaxStreamingBitrate": "\(maxStreamingBitrate)"
+            "MaxStreamingBitrate": "\(maxStreamingBitrate)",
         ]
     }
 

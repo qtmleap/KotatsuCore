@@ -10,7 +10,7 @@ import XCTest
 ///
 /// The WebSocket handshake is forced to fail (HTTP 400) against a loopback
 /// `ScriptedHTTPServer` through a real ephemeral `URLSession`; no WS server.
-/// Ordering is proven with a later `.groupChanged` marker on the same ordered
+/// Ordering is proven with a later `.groupJoining` marker on the same ordered
 /// stream, so there are no unbounded negative sleeps.
 final class SyncPlayTransportMembershipTests: XCTestCase {
   /// Signals once when the first task on the session fails, i.e. our own
@@ -121,7 +121,7 @@ final class SyncPlayTransportMembershipTests: XCTestCase {
     throw URLError(.timedOut)
   }
 
-  /// Waits (bounded) for the marker `.groupChanged` of the later join, then
+  /// Waits (bounded) for the marker `.groupJoining` of the later join, then
   /// returns every event emitted before it.
   private func eventsBeforeJoinMarker(
     _ fixture: Fixture, join id: String = "group-2"
@@ -130,7 +130,7 @@ final class SyncPlayTransportMembershipTests: XCTestCase {
     for _ in 0..<100 {
       let events = fixture.log.all
       if let marker = events.firstIndex(where: {
-        if case .groupChanged(let g) = $0 { return g.id == id }
+        if case .groupJoining(let g) = $0 { return g.id == id }
         return false
       }) {
         return Array(events[..<marker])

@@ -1,5 +1,5 @@
-import Foundation
 import Alamofire
+import Foundation
 
 // MARK: - Group management
 
@@ -72,11 +72,12 @@ struct SyncPlaySetNewQueueRequest: JFRequest {
     let itemIds: [String]
     let startPositionTicks: Int64
     var body: JFBody {
-        .encodable(PlayRequestBody(
-            playingQueue: itemIds,
-            playingItemPosition: 0,
-            startPositionTicks: startPositionTicks
-        ))
+        .encodable(
+            PlayRequestBody(
+                playingQueue: itemIds,
+                playingItemPosition: 0,
+                startPositionTicks: startPositionTicks
+            ))
     }
 }
 
@@ -91,12 +92,13 @@ struct SyncPlayReadyRequest: JFRequest {
     let playlistItemId: String?
     let when: Date
     var body: JFBody {
-        .encodable(ReadyRequestBody(
-            when: when,
-            positionTicks: positionTicks,
-            isPlaying: isPlaying,
-            playlistItemId: playlistItemId
-        ))
+        .encodable(
+            ReadyRequestBody(
+                when: SyncPlayTimestamp(date: when),
+                positionTicks: positionTicks,
+                isPlaying: isPlaying,
+                playlistItemId: playlistItemId
+            ))
     }
 }
 
@@ -109,11 +111,28 @@ struct SyncPlayBufferingRequest: JFRequest {
     let playlistItemId: String?
     let when: Date
     var body: JFBody {
-        .encodable(BufferingRequestBody(
-            when: when,
-            positionTicks: positionTicks,
-            isPlaying: isPlaying,
-            playlistItemId: playlistItemId
-        ))
+        .encodable(
+            BufferingRequestBody(
+                when: SyncPlayTimestamp(date: when),
+                positionTicks: positionTicks,
+                isPlaying: isPlaying,
+                playlistItemId: playlistItemId
+            ))
     }
+}
+
+// MARK: - Clock
+
+struct GetUtcTimeRequest: JFRequest {
+    typealias Response = UtcTimeResponseDTO
+    let method: HTTPMethod = .get
+    var path: String { "/GetUtcTime" }
+}
+
+struct SyncPlayPingRequest: JFRequest {
+    typealias Response = JFEmptyResponse
+    let method: HTTPMethod = .post
+    var path: String { "/SyncPlay/Ping" }
+    let pingMilliseconds: Int64
+    var body: JFBody { .encodable(PingRequestBody(ping: pingMilliseconds)) }
 }
