@@ -97,7 +97,7 @@ jobs:
 
   lint:
     name: Lint & Format
-    runs-on: [self-hosted, macos-26]
+    runs-on: xcode-27
     timeout-minutes: 15
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     steps:
@@ -159,7 +159,7 @@ jobs:
   test:
     name: Build & Test
     # JellyfinSDK has swift-tools-version 6.4, which needs Xcode 27.
-    runs-on: [self-hosted, macos, arm64, xcode-27]
+    runs-on: xcode-27
     timeout-minutes: 30
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     env:
