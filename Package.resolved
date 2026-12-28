@@ -29,15 +29,6 @@
       }
     },
     {
-      "identity": "keychainaccess",
-      "kind": "remoteSourceControl",
-      "location": "https://github.com/kishikawakatsumi/KeychainAccess.git",
-      "state": {
-        "revision": "84e546727d66f1adc5439debad16270d0fdd04e7",
-        "version": "4.2.2"
-      }
-    },
-    {
       "identity": "kingfisher",
       "kind": "remoteSourceControl",
       "location": "https://github.com/onevcat/Kingfisher.git",
@@ -60,8 +51,8 @@
       "kind": "remoteSourceControl",
       "location": "https://github.com/qtmleap/QuantumLeap.git",
       "state": {
-        "revision": "4070b8707b824c3264f2cd1bb672a81aea8318a3",
-        "version": "1.0.1"
+        "revision": "dfe45124d9c6b5fd00997a9e3f236333b2823d1a",
+        "version": "1.4.1"
       }
     },
     {
