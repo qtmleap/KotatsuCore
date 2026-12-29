@@ -118,10 +118,35 @@ extension JellyfinAPIError {
         case .endpointObsolete: self = .server(status: 410, body: nil)
         case .decodingError(let kind): self = .decoding(underlying: kind)
         // No `default`: a status the SDK starts to name must not become a transport failure.
-        case .networkUnavailable, .timeout, .sslError, .transportError, .cancelled:
+        case .networkUnavailable, .timeout, .sslError, .untrustedCertificate,
+            .insecureConnectionBlocked, .localNetworkDenied, .transportError, .cancelled:
             self = .transport(underlying: Self.transportCode(of: error))
         }
     }
+
+    /// Connection failures that another address, least of all a plain `http` one,
+    /// must not or cannot get around: a refused certificate may mean an interception,
+    /// and ATS and local network refusals are not the server's doing. Takes whatever
+    /// an `AuthService` throws.
+    static func forbidsAnotherAddress(_ error: any Error) -> Bool {
+        let failure: JellyfinSDK.JellyfinAPIError? =
+            switch error {
+            case let error as JellyfinSDK.JellyfinAPIError: error
+            case let error as JellyfinAPIError: JellyfinSDK.JellyfinAPIError(error)
+            case let error as URLError:
+                JellyfinSDK.JellyfinAPIError(
+                    .transport(underlying: urlErrorCode(error.code)))
+            default: nil
+            }
+        switch failure {
+        case .untrustedCertificate, .insecureConnectionBlocked, .localNetworkDenied: return true
+        default: return false
+        }
+    }
+
+    /// Stands in for a `domain#code`: the system reports this denial with codes that
+    /// otherwise mean "offline" or "cannot connect".
+    fileprivate static let localNetworkDeniedCode = "localNetworkDenied"
 
     /// The `domain#code` form that callers already tell offline and timeout by.
     private static func transportCode(of error: JellyfinSDK.JellyfinAPIError) -> String {
@@ -129,6 +154,10 @@ extension JellyfinAPIError {
         case .networkUnavailable: urlErrorCode(.notConnectedToInternet)
         case .timeout: urlErrorCode(.timedOut)
         case .sslError: urlErrorCode(.secureConnectionFailed)
+        case .untrustedCertificate: urlErrorCode(.serverCertificateUntrusted)
+        case .insecureConnectionBlocked:
+            urlErrorCode(.appTransportSecurityRequiresSecureConnection)
+        case .localNetworkDenied: localNetworkDeniedCode
         case .transportError(let code): code
         default: JellyfinLogRedactor.errorKind(error)
         }
@@ -158,6 +187,7 @@ extension JellyfinSDK.JellyfinAPIError {
     }
 
     private static func connectionFailure(_ underlying: String) -> Self {
+        if underlying == JellyfinAPIError.localNetworkDeniedCode { return .localNetworkDenied }
         let prefix = "\(NSURLErrorDomain)#"
         guard underlying.hasPrefix(prefix), let code = Int(underlying.dropFirst(prefix.count))
         else { return .transportError(code: underlying) }
@@ -165,6 +195,11 @@ extension JellyfinSDK.JellyfinAPIError {
         case .notConnectedToInternet: return .networkUnavailable
         case .timedOut: return .timeout
         case .secureConnectionFailed: return .sslError
+        case .serverCertificateUntrusted, .serverCertificateHasBadDate,
+            .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid,
+            .clientCertificateRejected, .clientCertificateRequired:
+            return .untrustedCertificate
+        case .appTransportSecurityRequiresSecureConnection: return .insecureConnectionBlocked
         default: return .transportError(code: underlying)
         }
     }
