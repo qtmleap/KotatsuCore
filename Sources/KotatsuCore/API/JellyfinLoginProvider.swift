@@ -45,7 +45,8 @@ public final class JellyfinLoginProvider: JellyfinAuthProvider {
 
     /// Tries plain `http` only where the SDK does: for local hosts, after `https`
     /// did not answer. The login view shows the address it is about to use, and a
-    /// public server must not be downgraded behind it.
+    /// public server must not be downgraded behind it. Nor may a refused certificate
+    /// lead to `http`: somebody may be intercepting the connection.
     public func discoverServer(rawInput: String) async throws -> DiscoveredServer {
         var firstFailure: JellyfinAPIError?
         for url in try JellyfinServerURL.candidateURLs(for: rawInput) {
@@ -59,9 +60,9 @@ public final class JellyfinLoginProvider: JellyfinAuthProvider {
                     serverURL: server.url, info: PublicServerInfo(server),
                     quickConnectEnabled: true)
             } catch let error as JellyfinAPIError {
-                guard case .transport = error else {
-                    throw JellyfinSDK.JellyfinAPIError(error)
-                }
+                let failure = JellyfinSDK.JellyfinAPIError(error)
+                guard case .transport = error, !JellyfinAPIError.forbidsAnotherAddress(error)
+                else { throw failure }
                 firstFailure = firstFailure ?? error
             }
         }

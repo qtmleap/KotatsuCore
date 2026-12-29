@@ -46,6 +46,55 @@ final class JellyfinLoginProviderTests: XCTestCase {
         XCTAssertEqual(probed, ["https://nas"])
     }
 
+    /// A refused certificate may mean an interception; the other two are not the
+    /// server's doing. None of them may lead to a plain `http` attempt.
+    func testARefusedConnectionIsNeverDowngraded() async {
+        let refusals: [SDKError] = [
+            .untrustedCertificate, .insecureConnectionBlocked, .localNetworkDenied,
+        ]
+        for refusal in refusals {
+            let auth = ScriptedAuth()
+            await auth.failDiscovery { $0.scheme == "https" ? JellyfinAPIError(refusal) : nil }
+            let provider = JellyfinLoginProvider(auth: auth)
+            await assertThrows(refusal) {
+                _ = try await provider.discoverServer(rawInput: "nas:8096")
+            }
+            let probed = await auth.probed
+            XCTAssertEqual(probed, ["https://nas:8096"], "\(refusal)")
+            XCTAssertFalse(provider.hasDiscoveredServer)
+        }
+    }
+
+    /// `AuthService.discoverServer(input:)` is the other way in, and takes whatever
+    /// error type a conformer throws. The refusal reaches the caller unchanged.
+    func testDiscoveryByInputNeverDowngradesARefusedConnection() async {
+        let sdk: [SDKError] = [
+            .untrustedCertificate, .insecureConnectionBlocked, .localNetworkDenied,
+        ]
+        let system: [URLError.Code] = [
+            .serverCertificateUntrusted, .serverCertificateHasBadDate,
+            .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid,
+            .clientCertificateRejected, .clientCertificateRequired,
+            .appTransportSecurityRequiresSecureConnection,
+        ]
+        var refusals: [any Error] = sdk
+        refusals += sdk.map { KotatsuCore.JellyfinAPIError($0) }
+        refusals += system.map { URLError($0) }
+        for refusal in refusals {
+            let expected = String(reflecting: refusal)
+            let auth = ScriptedAuth()
+            await auth.refuseHTTPSDiscovery(with: refusal)
+            do {
+                _ = try await auth.discoverServer(input: "nas")
+                XCTFail("downgraded after \(expected)")
+            } catch {
+                XCTAssertEqual(String(reflecting: error), expected)
+            }
+            let probed = await auth.probed
+            XCTAssertEqual(probed, ["https://nas"], expected)
+        }
+    }
+
     // MARK: - Signing in
 
     func testPasswordSignInKeepsTheWholeUserAndServer() async throws {
@@ -106,6 +155,9 @@ final class JellyfinLoginProviderTests: XCTestCase {
             (.networkUnavailable, "NSURLErrorDomain#-1009"),
             (.timeout, "NSURLErrorDomain#-1001"),
             (.sslError, "NSURLErrorDomain#-1200"),
+            (.untrustedCertificate, "NSURLErrorDomain#-1202"),
+            (.insecureConnectionBlocked, "NSURLErrorDomain#-1022"),
+            (.localNetworkDenied, "localNetworkDenied"),
             (.transportError(code: "NSURLErrorDomain#-1004"), "NSURLErrorDomain#-1004"),
         ]
         for (sdk, code) in pairs {
@@ -117,6 +169,20 @@ final class JellyfinLoginProviderTests: XCTestCase {
             XCTAssertEqual(underlying, code)
             XCTAssertTrue(error.isTransient)
             XCTAssertEqual(SDKError(error), sdk)
+        }
+    }
+
+    /// `JellyfinHTTPClient` reports the code the system gave, not only -1202.
+    func testEveryCertificateFailureIsAnUntrustedCertificate() {
+        let codes: [URLError.Code] = [
+            .serverCertificateUntrusted, .serverCertificateHasBadDate,
+            .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid,
+            .clientCertificateRejected, .clientCertificateRequired,
+        ]
+        for code in codes {
+            let error = JellyfinAPIError.transport(
+                underlying: "\(NSURLErrorDomain)#\(code.rawValue)")
+            XCTAssertEqual(SDKError(error), .untrustedCertificate, "\(code.rawValue)")
         }
     }
 
@@ -174,15 +240,18 @@ private actor ScriptedAuth: AuthService {
     private(set) var probed: [String] = []
     private(set) var polled: [KotatsuCore.QuickConnectSession] = []
     private var discoveryFailure: @Sendable (URL) -> KotatsuCore.JellyfinAPIError? = { _ in nil }
+    private var httpsRefusal: (any Error)?
     private var signInFailure: KotatsuCore.JellyfinAPIError?
 
     func failDiscovery(_ failure: @escaping @Sendable (URL) -> KotatsuCore.JellyfinAPIError?) {
         discoveryFailure = failure
     }
+    func refuseHTTPSDiscovery(with error: any Error) { httpsRefusal = error }
     func failSignIn(_ error: KotatsuCore.JellyfinAPIError) { signInFailure = error }
 
     func discoverServer(url: URL) async throws -> Server {
         probed.append(url.absoluteString)
+        if url.scheme == "https", let httpsRefusal { throw httpsRefusal }
         if let error = discoveryFailure(url) { throw error }
         return Server(id: "sid", name: "Home", url: url)
     }

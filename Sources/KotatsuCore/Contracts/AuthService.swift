@@ -4,7 +4,8 @@ public protocol AuthService: Sendable {
     func discoverServer(url: URL) async throws -> Server
     /// Discovers a server from an address as typed, trying each candidate of
     /// `ServerURLNormalizer`. The returned server uses the URL that answered,
-    /// which is plain `http` only for a local or private host whose `https` failed.
+    /// which is plain `http` only for a local or private host whose `https` failed
+    /// without being refused (certificate, App Transport Security, local network).
     func discoverServer(input: String) async throws -> Server
     func authenticate(
         server: Server, username: String, password: String
@@ -50,7 +51,8 @@ public protocol AuthService: Sendable {
 
 extension AuthService {
     /// Throws `.invalidURL` when there is nothing to probe, otherwise the last
-    /// candidate's error. Cancellation never falls back to the next candidate.
+    /// candidate's error. Cancellation never falls back to the next candidate, and
+    /// neither does a refused connection (see `forbidsAnotherAddress`).
     public func discoverServer(input: String) async throws -> Server {
         var lastError: any Error = JellyfinAPIError.invalidURL
         for url in ServerURLNormalizer.candidateURLs(for: input) {
@@ -60,6 +62,7 @@ extension AuthService {
             } catch let error as CancellationError {
                 throw error
             } catch {
+                if JellyfinAPIError.forbidsAnotherAddress(error) { throw error }
                 lastError = error
             }
         }

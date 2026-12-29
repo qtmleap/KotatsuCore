@@ -19,7 +19,7 @@ let package = Package(
         .package(url: "https://github.com/Alamofire/Alamofire.git", from: "5.10.0"),
         .package(url: "https://github.com/SwiftyBeaver/SwiftyBeaver.git", from: "2.0.0"),
         .package(url: "https://github.com/onevcat/Kingfisher.git", from: "8.0.0"),
-        .package(url: "https://github.com/qtmleap/JellyfinSDK.git", from: "0.2.0"),
+        .package(url: "https://github.com/qtmleap/JellyfinSDK.git", from: "0.4.1"),
     ],
     targets: [
         .target(
